@@ -48,9 +48,10 @@ not explicit sends. A second Authentik user should see a separate history.
   job. Heartbeats and condition monitors use cron. For example, schedule a
   connection health check `*/30 * * * *` with policy `state` to alert on
   transitions after the first result.
-- A webhook trigger accepts `POST /api/automations/:id/webhook`, not anonymous
-  callbacks. Like other API writes it requires the authenticated owner, the
-  configured `Origin` and `X-Agent-Automation: 1`. An outbound notification
+- A webhook trigger accepts `POST /api/automations/:id/webhook` under the
+  configured mount, not anonymous callbacks. Like other API writes it requires
+  the authenticated owner, the public `Origin` (without the mount path) and
+  `X-Agent-Automation: 1`. An outbound notification
   webhook is a separate [connection](connectors.md).
 - For missed runs choose `skip`, `once` (combine into one) or `catchup`
   (run each in order). Only one execution per automation can be active,

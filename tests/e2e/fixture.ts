@@ -30,7 +30,6 @@ export const test = base.extend<{ portal: string; managedAzure: boolean }>({
     const config = loadConfig({
       ...fixture.env,
       BASE_URL: process.env.TEST_BASE_URL || "/",
-      PUBLIC_ORIGIN: "http://127.0.0.1",
       TRUSTED_PROXIES: "127.0.0.1",
       ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
       LOG_LEVEL: "silent",
@@ -76,8 +75,6 @@ export const test = base.extend<{ portal: string; managedAzure: boolean }>({
       const worker = runWorker(app, fixture.schema, controller.signal);
       try {
         const origin = await api.listen({ host: "127.0.0.1", port: 0 });
-        config.publicOrigin = origin;
-        config.logoutUrl = `${origin}/outpost.goauthentik.io/sign_out`;
         await page.setExtraHTTPHeaders(identity);
         await use(`${origin}${config.basePath}`);
         expect(errors).toEqual([]);

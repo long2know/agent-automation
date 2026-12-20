@@ -102,7 +102,7 @@ const migrationFields = z.strictObject({
 
 export const registerFitnessRoutes: Register = (api, app) => {
   api.post("/api/connections/:id/authorize", (request) =>
-    authorize(app, request.user.id, params.parse(request.params).id),
+    authorize(app, request.user.id, params.parse(request.params).id, request.publicOrigin),
   );
   api.get(callbackPath, { exposeHeadRoute: false }, async (request, reply) => {
     await callback(app, request.user.id, request.query, AbortSignal.timeout(30_000));

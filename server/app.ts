@@ -110,7 +110,7 @@ export async function createApplication(config: Config, db?: Database, workerId?
         "img-src": ["'self'", "data:"],
         "connect-src": ["'self'"],
         "frame-ancestors": ["'none'"],
-        "upgrade-insecure-requests": config.publicOrigin.startsWith("https:") ? [] : null,
+        "upgrade-insecure-requests": config.publicOrigin?.startsWith("https:") ? [] : null,
       },
     },
   });

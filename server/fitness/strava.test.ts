@@ -81,7 +81,7 @@ test("OAuth requires the initiating owner and single-use state, and saves the ex
   source.config = { auth: "oauth" };
   source.credentials = {};
   source.status = "authorization";
-  const { url } = await authorize(app, source.ownerId, source.id);
+  const { url } = await authorize(app, source.ownerId, source.id, origin);
   const query = new URL(url).searchParams;
   assert.equal(query.get("redirect_uri"), `${origin}${callbackPath}`);
   assert.equal(query.get("client_secret"), null);
@@ -101,7 +101,7 @@ test("OAuth requires the initiating owner and single-use state, and saves the ex
 test("insufficient scopes and disabled API access never dispatch; exports work offline", async (t) => {
   const { app, source, calls } = fixture(t);
   app.config.basePath = "/jobs";
-  const { url } = await authorize(app, source.ownerId, source.id);
+  const { url } = await authorize(app, source.ownerId, source.id, origin);
   assert.equal(new URL(url).searchParams.get("redirect_uri"), `${origin}/jobs${callbackPath}`);
   const query = { state: new URL(url).searchParams.get("state"), code: "code", scope: "read" };
   await assert.rejects(callback(app, source.ownerId, query, signal), { code: "authorization_required" });

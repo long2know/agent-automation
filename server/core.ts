@@ -22,12 +22,13 @@ import type {
 declare module "fastify" {
   interface FastifyRequest {
     user: User;
+    publicOrigin: string;
   }
 }
 export interface Config {
   port: number;
   host: string;
-  publicOrigin: string;
+  publicOrigin?: string;
   databaseUrl: string;
   keys: Buffer[];
   trustedProxies: string[];

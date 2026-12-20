@@ -31,6 +31,7 @@ export const azure: ConnectionInput = {
 
 export function headers(uid: string) {
   return {
+    host: new URL(origin).host,
     "x-authentik-uid": uid,
     "x-authentik-name": `Test ${uid}`,
     "x-authentik-groups": uid === "admin" ? "members|operators" : "members",

@@ -5,10 +5,12 @@ import { rotateCredentials } from "../../server/connections.js";
 import { createVault } from "../../server/vault.js";
 import type {
   Audit,
+  Automation,
   Connection,
   Dashboard,
   Execution,
   ManagedUser,
+  Notification,
   Page,
   Session,
 } from "../../shared/index.js";
@@ -62,6 +64,78 @@ test("a mounted API requires the configured Authentik peer and proxy secret and 
     403,
   );
   assert.equal((await api.inject(update)).statusCode, 200);
+});
+
+test("path-only hosting binds each authenticated request to the proxy host, not forwarded or previous origins", async (t) => {
+  const { api, app, alice } = await setup(t, undefined, {
+    BASE_URL: "/agent-automation",
+    PUBLIC_ORIGIN: "",
+    ALLOW_STRAVA_API: "true",
+    STRAVA_CLIENT_ID: "1234",
+    STRAVA_CLIENT_SECRET: "synthetic-client",
+  });
+  const route = "/agent-automation/api";
+  const publicHost = "portal.example.test:8443";
+  const peer = {
+    remoteAddress: "127.0.0.1",
+    headers: {
+      ...headers("alice"),
+      host: publicHost,
+      origin: `https://${publicHost}`,
+      "x-forwarded-host": "other.example.test",
+      "x-forwarded-proto": "http",
+    },
+  };
+  const session = await api.inject({ ...peer, url: `${route}/session` });
+  assert.equal(session.statusCode, 200);
+  assert.equal(session.json<Session>().logoutUrl, `https://${publicHost}/outpost.goauthentik.io/sign_out`);
+  const update = { ...peer, method: "PUT" as const, url: `${route}/settings`, payload: { timezone: "UTC" } };
+  assert.equal((await api.inject(update)).statusCode, 200);
+  for (const origin of [
+    "https://other.example.test",
+    "https://portal.example.test",
+    `http://${publicHost}`,
+    "null",
+    "",
+  ]) {
+    assert.equal((await api.inject({ ...update, headers: { ...peer.headers, origin } })).statusCode, 403);
+  }
+  assert.equal((await api.inject({ ...update, remoteAddress: "192.0.2.1" })).statusCode, 403);
+  assert.equal(
+    (await api.inject({ ...update, headers: { ...peer.headers, host: `user@${publicHost}` } })).statusCode,
+    403,
+  );
+  assert.equal(
+    (await alice.get<Session>("/session")).logoutUrl,
+    `${headers("alice").origin}/outpost.goauthentik.io/sign_out`,
+  );
+
+  const source = await alice.create<Connection>("/connections", {
+    name: "Fixture",
+    kind: "strava",
+    config: { auth: "oauth" },
+  });
+  const auth = await api.inject({
+    ...peer,
+    method: "POST",
+    url: `${route}/connections/${source.id}/authorize`,
+  });
+  assert.equal(auth.statusCode, 200);
+  assert.equal(
+    new URL(auth.json<{ url: string }>().url).searchParams.get("redirect_uri"),
+    `https://${publicHost}${route}/fitness/strava/callback`,
+  );
+
+  const job = await alice.create<Automation>("/automations", {
+    name: "History link",
+    type: "workflow",
+    steps: [{ kind: "transform", id: "test", value: {} }],
+    notification: { policy: "always", template: "{{url}}" },
+  });
+  const run = await alice.run(job.id);
+  await runNext(app);
+  const inbox = await alice.get<Page<Notification>>("/notifications");
+  assert.equal(inbox.items[0].message, `/agent-automation/history/${run.id}`);
 });
 
 test("Authentik identity follows the trusted UID, not the display name or a previous group", async (t) => {

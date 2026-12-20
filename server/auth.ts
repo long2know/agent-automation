@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import ipaddr from "ipaddr.js";
 import { settingsSchema, type User } from "../shared/index.js";
+import { isLoopbackHost } from "./config.js";
 import type { App } from "./core.js";
 import { AppError, forbidden } from "./errors.js";
 import { syncAzure } from "./managed.js";
@@ -28,8 +29,21 @@ export function requireAdmin(user: User): void {
   if (!user.admin) throw forbidden();
 }
 
+// The trusted TLS proxy sets Host to its validated public authority. Never
+// derive the expected write origin from Origin or client forwarding headers.
+function proxyOrigin(request: FastifyRequest): string {
+  const host = request.headers.host;
+  if (!host || host.length > 512 || !/^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?$/i.test(host))
+    throw forbidden();
+  const url = URL.parse(`https://${host}`);
+  if (!url) throw forbidden();
+  if (isLoopbackHost(url.hostname) && request.protocol === "http") return new URL(`http://${host}`).origin;
+  return url.origin;
+}
+
 export function protect(api: FastifyInstance, app: App): void {
   api.decorateRequest("user");
+  api.decorateRequest("publicOrigin");
   api.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     if (!trustedPeer(request.raw.socket.remoteAddress, app.config.trustedProxies)) throw forbidden();
@@ -44,9 +58,10 @@ export function protect(api: FastifyInstance, app: App): void {
       )
         throw forbidden();
     }
+    request.publicOrigin = app.config.publicOrigin ?? proxyOrigin(request);
     if (
       !["HEAD", "GET"].includes(request.method) &&
-      (request.headers.origin !== app.config.publicOrigin || request.headers["x-agent-automation"] !== "1")
+      (request.headers.origin !== request.publicOrigin || request.headers["x-agent-automation"] !== "1")
     ) {
       throw forbidden();
     }

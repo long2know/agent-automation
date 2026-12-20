@@ -23,8 +23,7 @@ create a private `.env` next to it. Generate the key once with `openssl rand -ba
 
 ```dotenv
 DOCKER_DATA=/srv/docker
-AGENT_AUTOMATION_PUBLIC_ORIGIN=https://automation.example.com
-AGENT_AUTOMATION_BASE_URL=/
+AGENT_AUTOMATION_BASE_URL=/agent-automation
 AGENT_AUTOMATION_ENCRYPTION_KEY=replace-with-generated-key
 ```
 
@@ -32,8 +31,9 @@ Configure [Authentik and nginx](docs/deployment.md#authentik-and-nginx).
 The example trusts the host proxy via the dedicated bridge gateway. **Restrict
 port 8931 to the proxy**; it is published on all interfaces. Use the proxy's
 actual peer IP in `AGENT_AUTOMATION_TRUSTED_PROXIES` if different. There is no
-local login. For a subpath, set the base URL to e.g. `/automation` and preserve
-that prefix when proxying.
+local login. The default URL is `https://your-domain/agent-automation/`.
+Forward the public `Host` and the complete path, **including the prefix**.
+No separate domain or `PUBLIC_ORIGIN` is required. Use `/` for root hosting.
 
 ```sh
 chmod 600 .env

@@ -118,7 +118,7 @@ async function exchange(
   return token.data;
 }
 
-export async function authorize(app: App, ownerId: string, connectionId: string) {
+export async function authorize(app: App, ownerId: string, connectionId: string, publicOrigin: string) {
   const connection = await app.connections.get(ownerId, connectionId, "strava");
   if (connection.ownerId !== ownerId) throw forbidden();
   const { client_id } = oauth(app, connection);
@@ -134,7 +134,7 @@ export async function authorize(app: App, ownerId: string, connectionId: string)
     response_type: "code",
     scope: "read,activity:read_all",
     state,
-    redirect_uri: `${app.config.publicOrigin}${app.config.basePath ?? ""}${callbackPath}`,
+    redirect_uri: `${publicOrigin}${app.config.basePath ?? ""}${callbackPath}`,
   }).toString();
   return { url: url.href };
 }

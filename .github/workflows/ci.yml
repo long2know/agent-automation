@@ -55,8 +55,9 @@ jobs:
     env:
       AGENT_AUTOMATION_PRODUCTION_IMAGE: agent-automation:smoke
       AGENT_AUTOMATION_PULL_POLICY: never
-      AGENT_AUTOMATION_BASE_URL: /automation
-      AGENT_AUTOMATION_PUBLIC_ORIGIN: https://automation.example.test
+      # A sibling application's settings must not change this service's mount.
+      BASE_URL: /other-app
+      PUBLIC_ORIGIN: https://other.example.test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,20 +76,21 @@ jobs:
           mkdir -m 700 -p "$DOCKER_DATA/agent-automation/data"
           trap 'docker compose down' EXIT
           base=http://127.0.0.1:8931
+          app="$base/agent-automation"
           start_stack() {
             docker compose up --wait --wait-timeout 120
             curl -fsS --max-time 10 "$base/ready" | jq -e '.status == "ready"'
-            curl -fsS --max-time 10 "$base/automation/" | grep -F '<base href="/automation/"'
+            curl -fsS --max-time 10 "$app/" | grep -F '<base href="/agent-automation/"'
             test -s "$DOCKER_DATA/agent-automation/data/agent-automation.sqlite"
           }
           start_stack
-          run_id=$(curl -fsS --max-time 10 "$base/automation/api/tools/run" \
-            -H 'X-Authentik-Uid: synthetic-smoke' -H "Origin: $AGENT_AUTOMATION_PUBLIC_ORIGIN" \
+          run_id=$(curl -fsS --max-time 10 "$app/api/tools/run" \
+            -H 'X-Authentik-Uid: synthetic-smoke' -H 'Host: portal.example.test' -H 'Origin: https://portal.example.test' \
             -H 'X-Agent-Automation: 1' --json '{"name":"example.echo","input":{"text":"Hello"}}' |
             jq -er '.id')
           completed() {
-            curl -fsS --max-time 10 -H 'X-Authentik-Uid: synthetic-smoke' \
-              "$base/automation/api/executions/$run_id" | jq -e '.status == "succeeded"'
+            curl -fsS --max-time 10 -H 'X-Authentik-Uid: synthetic-smoke' -H 'Host: portal.example.test' \
+              "$app/api/executions/$run_id" | jq -e '.status == "succeeded"'
           }
           for attempt in {1..20}; do
             if completed; then break; fi

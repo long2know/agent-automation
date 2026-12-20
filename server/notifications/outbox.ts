@@ -138,7 +138,7 @@ export const finished: Notifications["finished"] = (app, run, spec, db = app.db)
       client,
       run,
       spec,
-      `${app.config.publicOrigin}${app.config.basePath ?? ""}`,
+      `${app.config.publicOrigin ?? ""}${app.config.basePath ?? ""}`,
     );
     if (delivery) await enqueue(app, client, delivery, true);
   });

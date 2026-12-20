@@ -26,10 +26,16 @@ separate API and worker services.
 
 ```dotenv
 DOCKER_DATA=/srv/docker
-AGENT_AUTOMATION_PUBLIC_ORIGIN=https://automation.example.com
-AGENT_AUTOMATION_BASE_URL=/
+AGENT_AUTOMATION_BASE_URL=/agent-automation
 AGENT_AUTOMATION_ENCRYPTION_KEY=replace-with-generated-key
 ```
+
+The default [Compose file](../docker-compose.yml) mounts the app at
+`https://your-domain/agent-automation/`. It maps the service-specific
+`AGENT_AUTOMATION_BASE_URL` to `BASE_URL` inside the container, so unrelated
+`BASE_URL` or `PUBLIC_ORIGIN` values in a shared `.env` cannot override it.
+Use `/` to keep an existing root deployment, or `/apps/jobs` for a nested
+route. Recreate the container after changing the path; no image rebuild is needed.
 
 The service pulls `ghcr.io/long2know/agent-automation:latest` on start.
 To pin a release set `AGENT_AUTOMATION_PRODUCTION_IMAGE` to the digest
@@ -121,8 +127,8 @@ credit reporting and search.
 
 | Setting | Purpose |
 | --- | --- |
-| `PUBLIC_ORIGIN` | Exact public HTTPS origin, e.g. `https://automation.example.com`, without a path, query or credentials. |
-| `BASE_URL` | `/` by default. A mount such as `/apps/automation` or a full HTTPS URL; a full URL also sets the public origin. Compose accepts `AGENT_AUTOMATION_BASE_URL` or `BASE_URL`. |
+| `BASE_URL` | Mount path. Default Compose: `/agent-automation`. Direct Node and the legacy split stack default to `/`. A full HTTPS URL can specify both origin and mount. |
+| `PUBLIC_ORIGIN` | Optional. `AGENT_AUTOMATION_PUBLIC_ORIGIN=https://portal.example.com` pins the public origin, without a path. Otherwise API writes and callbacks use HTTPS and the trusted proxy's `Host` (HTTP permitted only for loopback). Background notification links are origin-relative unless an origin is configured. |
 | `SQLITE_PATH`, `DATABASE_URL` | Absolute SQLite file path, default `/data/agent-automation.sqlite`. PostgreSQL URL or complete `PG*` settings take precedence. Partial PostgreSQL settings are an error. |
 | `TRUSTED_PROXIES` | Comma-separated immediate peer IPs or narrowly scoped CIDRs. The example trusts only the host via the configured bridge gateway. |
 | `REQUIRE_PROXY_SECRET`, `PROXY_SECRET` | Optional additional `X-Agent-Automation-Proxy-Secret` check. Use `true` to require it and generate a separate secret with `openssl rand -hex 32`. Never reuse the encryption key. A supplied header is always checked. |
@@ -147,8 +153,8 @@ cloud metadata services. The origin list is not a firewall.
 
 ## Authentik and nginx
 
-Configure a **forward auth (single application)** provider and outpost for
-`PUBLIC_ORIGIN`, with a secure HTTPS session cookie. Do not publish the raw
+Configure Authentik forward auth for the public HTTPS host and mount, with
+a secure session cookie. Do not publish the raw
 API, database or outpost listener to the Internet.
 
 1. Use nginx with `auth_request` and the matching HTTP njs module
@@ -157,17 +163,19 @@ API, database or outpost listener to the Internet.
    at the top level of `nginx.conf`, before `events` and `http`. Load it only once.
 2. Install [return-url.js](../deploy/return-url.js) at
    `/etc/nginx/njs/return-url.js`, readable by nginx. Include
-   [the nginx example](../deploy/nginx.conf.example) inside `http {}`. Adjust
-   the canonical `server_name`, TLS certificates, API port and private outpost
-   address. The example assumes HTTPS on port 443.
+   [the nginx example](../deploy/nginx.conf.example) inside `http {}`. On a
+   shared domain, merge the application and named sign-in locations into the
+   existing server block; keep the other applications' locations and reuse
+   the outpost. Adjust the canonical `server_name`, TLS certificates, API port
+   and private outpost address. The example assumes HTTPS on port 443.
 3. Run `nginx -t` before reloading. Test signing in from a link with multiple
    query parameters. njs encodes the entire original URL as one Authentik `rd`
    value, preserving the query and existing percent escapes across sign-in.
 
-For `BASE_URL=/automation`, proxy `/automation` and `/automation/…`
+For `BASE_URL=/agent-automation`, proxy `/agent-automation` and `/agent-automation/…`
 **without stripping the prefix** (no URI suffix on `proxy_pass`). Keep the
 outpost at `/outpost.goauthentik.io/`. Register the prefixed Strava callback
-`/automation/api/fitness/strava/callback` if enabled. API, streams, assets,
+`/agent-automation/api/fitness/strava/callback` if enabled. API, streams, assets,
 deep links and notification links use the same prefix. The sign-out link
 is in **Settings**. If using the additional proxy secret, set the header
 from a protected proxy configuration file, not from an incoming header.
@@ -175,6 +183,10 @@ from a protected proxy configuration file, not from an incoming header.
 The proxy authenticates the UI and API, discards incoming identity/forwarding
 headers, and passes only the outpost's stable `X-Authentik-Uid`, display name,
 username and `|`-separated groups. The API provisions accounts by UID.
+Validate the public host at the proxy and set the upstream `Host` to that
+authority, including any nonstandard HTTPS port. The app does not select
+the public host from `Origin`, `Forwarded` or `X-Forwarded-Host`. If the
+proxy must send an internal host, pin `AGENT_AUTOMATION_PUBLIC_ORIGIN`.
 Keep the browser's real `Origin`, `X-Agent-Automation: 1` and any `If-Match`
 version precondition for definition edits; never inject them at the proxy.
 Disable buffering, caching and compression on SSE streams at every hop.

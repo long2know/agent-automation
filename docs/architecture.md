@@ -32,7 +32,8 @@ leave it disabled if your intended storage, processing or transfer is not permit
 ## Boundaries
 
 - `/api` requires Authentik's stable UID from a configured proxy peer. Writes require the
-  configured origin and `X-Agent-Automation: 1` (including multipart). No local login.
+  pinned origin or the HTTPS origin of the proxy-validated `Host` and `X-Agent-Automation: 1`
+  (including multipart). Request origins are not shared across users or processes. No local login.
   Group membership controls administration. Every user-owned query binds the internal
   user UUID, including background work. Shared and system connections need explicit grants.
   Credentials are separate encrypted records, never serialized as public connection objects.

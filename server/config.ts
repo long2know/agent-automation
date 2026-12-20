@@ -40,11 +40,14 @@ export function databaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   return `postgresql://${login}@${address}:${port}/${encodeURIComponent(env.PGDATABASE)}`;
 }
 
+export function isLoopbackHost(hostname: string) {
+  return ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
+}
+
 function origin(input: string, local = false): string {
   const url = new URL(input);
-  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
   if (
-    (url.protocol !== "https:" && !(local && loopback && url.protocol === "http:")) ||
+    (url.protocol !== "https:" && !(local && isLoopbackHost(url.hostname) && url.protocol === "http:")) ||
     url.username ||
     url.password ||
     url.pathname !== "/" ||
@@ -75,9 +78,15 @@ function hosting(env: NodeJS.ProcessEnv) {
   if (!/^(?:\/[a-zA-Z0-9_-]+)*$/.test(basePath)) {
     throw new Error("BASE_URL must be a mount path or an absolute public URL");
   }
-  const publicOrigin = origin(address?.origin || env.PUBLIC_ORIGIN || "", true);
-  const signOut = new URL(env.AUTHENTIK_LOGOUT_URL || "/outpost.goauthentik.io/sign_out", publicOrigin);
+  const configured = address?.origin || env.PUBLIC_ORIGIN?.trim();
+  const publicOrigin = configured ? origin(configured, true) : undefined;
+  const logoutUrl = env.AUTHENTIK_LOGOUT_URL?.trim() || "/outpost.goauthentik.io/sign_out";
+  if (!publicOrigin && /^\/(?!\/)/.test(logoutUrl) && !/[\\\r\n\t]/.test(logoutUrl)) {
+    return { publicOrigin, basePath, logoutUrl };
+  }
+  const signOut = URL.parse(logoutUrl, publicOrigin);
   if (
+    !signOut ||
     signOut.username ||
     signOut.password ||
     (signOut.protocol !== "https:" && signOut.origin !== publicOrigin)

@@ -26,7 +26,7 @@ export const registerPlatformRoutes: Register = (api, app) => {
     return {
       user: request.user,
       copilotEnabled: Boolean(app.config.githubClientId),
-      logoutUrl: app.config.logoutUrl,
+      logoutUrl: app.config.logoutUrl && new URL(app.config.logoutUrl, request.publicOrigin).href,
       canViewAzureCredit: await canViewCredit(app, request.user.id),
       azureDefault: await managedDefault(app, request.user.id),
       stravaEnabled: Boolean(

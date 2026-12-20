@@ -23,7 +23,11 @@ AGENT_AUTOMATION_AZURE_USERS=authentik:example-uid
 
 Supply the key privately. `AGENT_AUTOMATION_AZURE_RESOURCE_NAME` can replace
 the endpoint for a standard `https://<resource>.openai.azure.com` resource.
-Each role defaults to the first listed deployment. The memory model is
+Use only `AGENT_AUTOMATION_AZURE_OPENAI_DEPLOYMENT` for one or more Azure
+deployment names. No plural Compose setting is needed. Leave
+`AGENT_AUTOMATION_AZURE_OPENAI_DEFAULT_MODELS` blank to use the first
+deployment for both roles. Any override must name a listed deployment.
+The memory model is
 identified in the catalog; saved preferences are explicit, not automatically
 sent to a second model. The service does not run Agent Buddy's background
 memory extraction.

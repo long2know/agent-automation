@@ -87,6 +87,17 @@ test("public URLs separate the mount from the write origin and reject unsafe set
   assert.equal(mounted.publicOrigin, "https://portal.example.test");
   assert.equal(mounted.basePath, "/apps/jobs");
   assert.equal(mounted.logoutUrl, "https://portal.example.test/outpost.goauthentik.io/sign_out");
+  const pathOnly = { ...env, PUBLIC_ORIGIN: undefined, BASE_URL: "/agent-automation/" };
+  assert.equal(loadConfig(pathOnly).basePath, "/agent-automation");
+  assert.equal(loadConfig(pathOnly).publicOrigin, undefined);
+  assert.equal(loadConfig({ ...pathOnly, BASE_URL: "/" }).basePath, "");
+  for (const AUTHENTIK_LOGOUT_URL of [
+    "//elsewhere.example.test",
+    "/\\elsewhere.example.test",
+    "javascript:void(0)",
+  ]) {
+    assert.throws(() => loadConfig({ ...pathOnly, AUTHENTIK_LOGOUT_URL }));
+  }
   for (const BASE_URL of ["relative", "//other", "/a/../b", "/x?query", "https://user@example.test/path"]) {
     assert.throws(() => loadConfig({ ...env, BASE_URL }));
   }
