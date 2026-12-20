@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { type Activity, activitySchema, id, type SyncInput, type SyncResult } from "../../shared/index.js";
 import type { ResolvedConnection, RunContext } from "../core.js";
+import { inList, sql } from "../db.js";
 import { AppError, conflict, notFound } from "../errors.js";
 import { activityFilter, dateRange, discover, incrementalRange, readSource } from "./discovery.js";
 import { type Accounts, activityId, stravaId } from "./identifiers.js";
+import { runningExecution } from "./records.js";
 
 export interface PriorImport {
   source_id: string;
@@ -80,27 +82,30 @@ export async function planSync(
     ? await selectedActivity(ctx, source, selectedId)
     : await discover(app, source, input, signal, bounds, incremental ? undefined : input.count);
   const ids = selectedId ? [selectedId] : discovered.map((item) => item.stravaId);
+  const activityColumn = sql(
+    app.db,
+    "activity - 'description' - '_sync' AS activity",
+    `json_remove(activity,'$.description','$._sync') AS "json:activity"`,
+  );
   const { rows } = await app.db.query<Summary>(
     `SELECT strava_id,title,source_id,execution_id,status,activity_id,job_id,
-       activity - 'description' - '_sync' AS activity,activity->'_sync'->>'version' AS file_version,
-       EXISTS (SELECT FROM executions e WHERE e.id=r.execution_id AND e.owner_id=$1
-         AND e.status='running' AND e.lease_until>clock_timestamp()) AS running
+       ${activityColumn},activity->'_sync'->>'version' AS file_version,${runningExecution(app.db)}
      FROM sync_records r WHERE owner_id=$1 AND source_account=$2 AND destination_account=$3
-       AND (strava_id=ANY($4::text[]) OR ($5::boolean AND source_id=$6 AND (
+       AND (strava_id${inList(app.db, "$4", "text")} OR ($5 AND source_id=$6 AND (
          status IN ('awaiting_import','imported','updating_metadata','uploading',
            'refreshing_metadata','verify_activity')
          OR (status IN ('failed','needs_authorization') AND (activity_id IS NOT NULL OR job_id IS NOT NULL))
          OR (status IN ('needs_file','needs_metadata','needs_authorization','failed','upload_rejected')
-           AND EXISTS (SELECT FROM activity_files f WHERE f.owner_id=$1
+           AND EXISTS (SELECT 1 FROM activity_files f WHERE f.owner_id=$1
              AND f.source_id=$6 AND f.strava_id=r.strava_id AND f.expires_at>now()
-             AND (r.status<>'upload_rejected' OR f.created_at::text<>r.activity->'_sync'->>'version')))
+             AND (r.status<>'upload_rejected' OR CAST(f.created_at AS text)<>r.activity->'_sync'->>'version')))
        ))) ORDER BY updated_at,id`,
     [scope.ownerId, scope.sourceAccount, scope.destinationAccount, ids, !selectedId, source.id],
   );
   const previous = new Map(rows.map((row) => [row.strava_id, row]));
   const available = await app.db.query<{ strava_id: string; version: string }>(
-    `SELECT strava_id,created_at::text AS version FROM activity_files WHERE owner_id=$1 AND source_id=$2 AND expires_at>now()
-     AND strava_id=ANY($3::text[])`,
+    `SELECT strava_id,CAST(created_at AS text) AS version FROM activity_files
+     WHERE owner_id=$1 AND source_id=$2 AND expires_at>now() AND strava_id${inList(app.db, "$3", "text")}`,
     [scope.ownerId, source.id, [...ids, ...previous.keys()]],
   );
   const files = new Map(available.rows.map((row) => [row.strava_id, row.version]));
@@ -219,7 +224,7 @@ export async function executionPlan(
   }));
   const { rows } = await ctx.app.db.query<{ key: string; value: unknown }>(
     `SELECT c.key,c.value FROM checkpoints c JOIN executions e ON e.id=c.execution_id
-     WHERE e.id=$1 AND e.owner_id=$2 AND c.key=ANY($3::text[])`,
+     WHERE e.id=$1 AND e.owner_id=$2 AND c.key${inList(ctx.app.db, "$3", "text")}`,
     [ctx.run.id, scope.ownerId, items.map((item) => outcomeKey(ctx, item.stravaId))],
   );
   for (const row of rows) {

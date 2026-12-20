@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import { Pool } from "pg";
-import { activitySchema, syncSchema } from "../../shared/index.js";
-import type { App, ResolvedConnection, RunContext } from "../core.js";
+import { activitySchema, automationSchema, syncSchema } from "../../shared/index.js";
+import type { App, Database, ResolvedConnection, RunContext } from "../core.js";
+import { pool } from "../db.js";
 import { AppError, ToolFailure } from "../errors.js";
-import { advanceCursor, incrementalRange } from "./discovery.js";
+import { advanceCursor, incrementalRange, listActivities, listSchema, readSource } from "./discovery.js";
 import { accounts } from "./identifiers.js";
 import { fitnessConnectors } from "./index.js";
 import { executionPlan, outcomeKey, type PriorImport, planSync, preview } from "./plan.js";
@@ -83,7 +84,7 @@ test("incremental overlap refreshes never crowd out the oldest outage gaps", asy
       type: "Walk",
       start: `2026-01-0${day}T12:00:00Z`,
     });
-  const db = new Pool();
+  const db: Database = new Pool();
   t.after(() => db.end());
   const replies = [
     [{ watermark: new Date(makeActivity(1).start) }],
@@ -117,38 +118,67 @@ test("incremental overlap refreshes never crowd out the oldest outage gaps", asy
   );
 });
 
-test("a workflow with an agent cannot read Strava API data through a deterministic tool step", async (t) => {
-  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json([]));
-  const ctx = {
-    app: { config: { allowStravaApi: true, stravaClientId: "fixture", stravaClientSecret: "fixture" } },
-    run: { ownerId, spec: { steps: [{ kind: "agent" }] } },
-  } as RunContext;
-  const connector = fitnessConnectors.find((c) => c.manifest.id === "strava");
-  assert.ok(connector);
-  await assert.rejects(
-    connector.execute(
-      ctx,
-      { name: "strava.listActivities", input: {} },
-      {
-        ...source,
-        config: { auth: "oauth", accountId: "123" },
-        credentials: { refreshToken: "synthetic" },
+const oauthSource: ResolvedConnection = {
+  ...source,
+  config: { auth: "oauth", accountId: "123" },
+  credentials: {
+    refreshToken: "synthetic",
+    accessToken: "synthetic-access",
+    expiresAt: String(Math.ceil(Date.now() / 1000) + 3600),
+  },
+};
+for (const connection of [oauthSource, target]) {
+  const name = `${connection.kind}.listActivities`;
+  test(`${name} blocks agents and direct Azure model searches before fetching private data`, async (t) => {
+    const strava = connection.kind === "strava";
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(strava ? [] : { items: [] }));
+    const connector = fitnessConnectors.find((c) => c.manifest.id === connection.kind);
+    assert.ok(connector);
+    const app = {
+      config: {
+        allowStravaApi: true,
+        stravaClientId: "fixture",
+        stravaClientSecret: "fixture",
+        allowedOrigins: ["https://fixture.example.test"],
       },
-    ),
-    { code: "unsupported" },
-  );
-  assert.equal(fetch.mock.callCount(), 0);
-});
+    } as App;
+    const read = (...steps: unknown[]) => {
+      const spec = automationSchema.parse({
+        type: "workflow",
+        name: "Synthetic",
+        steps: [{ id: "activities", kind: "tool", tool: name, connectionId: connection.id }, ...steps],
+      });
+      const ctx = { app, run: { ownerId, spec }, signal: new AbortController().signal } as RunContext;
+      return connector.execute(ctx, { name, input: {} }, connection);
+    };
+    await assert.rejects(
+      read({ id: "agent", kind: "agent", agentId: randomUUID(), prompt: "{{activities}}" }),
+      { code: "unsupported" },
+    );
+    await assert.rejects(
+      read({
+        id: "search",
+        kind: "tool",
+        tool: "search.azure",
+        connectionId: randomUUID(),
+        input: { query: strava ? "{{activities.0.title}}" : "{{activities.0.name}}" },
+      }),
+      { code: "unsupported" },
+    );
+    assert.equal(fetch.mock.callCount(), 0);
+    assert.deepEqual(await read(), []);
+  });
+}
 
 test("incremental cursors isolate automations, accounts and normalized filters", async (t) => {
-  const db = new Pool();
+  const db = pool("sqlite::memory:");
   t.after(() => db.end());
-  const cursors = new Map<string, Date>();
-  t.mock.method(db, "query", async (sql: string, args: string[]) => {
-    const key = JSON.stringify(args.slice(0, 3));
-    if (sql.startsWith("INSERT")) cursors.set(key, new Date(args[3]));
-    return { rows: cursors.has(key) ? [{ watermark: cursors.get(key) }] : [] };
-  });
+  await db.query(`CREATE TABLE sync_cursors (
+    owner_id TEXT, automation_id TEXT, scope TEXT, watermark TIMESTAMPTZ, updated_at TIMESTAMPTZ
+  )`);
+  await db.query(
+    "CREATE UNIQUE INDEX cursor_scope ON sync_cursors(owner_id,coalesce(automation_id,''),scope)",
+  );
   const ctx = { app: { db } as App, run: { ownerId, automationId: randomUUID() } } as RunContext;
   const input = { ...options, incremental: true, include: ["Ride", "Swim"] };
   const start = "2026-01-15T00:00:00Z";
@@ -159,6 +189,17 @@ test("incremental cursors isolate automations, accounts and normalized filters",
   assert.equal((await incrementalRange(other, scope, input)).incremental, false);
   assert.equal((await incrementalRange(ctx, { ...scope, sourceAccount: "789" }, input)).incremental, false);
   assert.equal((await incrementalRange(ctx, scope, { ...input, exclude: ["Ride"] })).incremental, false);
+  const manual = { ...ctx, run: { ...ctx.run, automationId: null } };
+  assert.equal((await incrementalRange(manual, scope, input)).incremental, false);
+  await advanceCursor(db, manual, scope, input, start);
+  await advanceCursor(db, manual, scope, input, "2026-01-15T22:30:00-03:00");
+  await advanceCursor(db, manual, scope, input, "2026-01-16T01:00:00Z");
+  const latest = await incrementalRange(manual, scope, input);
+  assert.equal(latest.bounds.after, Date.parse("2026-01-14T01:30:00Z"));
+  assert.equal(
+    (await incrementalRange(manual, { ...scope, ownerId: randomUUID() }, input)).incremental,
+    false,
+  );
 });
 
 const corrected = activitySchema.parse({
@@ -170,8 +211,53 @@ const corrected = activitySchema.parse({
 });
 const first = { stravaId: "6", title: "First", status: "completed", activityId: randomUUID() };
 
+test("SQLite export discovery ranks staged files before saved metadata and compares ISO offsets", async (t) => {
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  const app = { db } as App;
+  const signal = new AbortController().signal;
+  await db.query(`CREATE TABLE activity_files (
+    owner_id TEXT, source_id TEXT, strava_id TEXT, activity JSON_TEXT, created_at TIMESTAMPTZ, expires_at TIMESTAMPTZ
+  )`);
+  await db.query(`CREATE TABLE sync_records (
+    owner_id TEXT, source_id TEXT, strava_id TEXT, activity JSON_TEXT, updated_at TIMESTAMPTZ
+  )`);
+  const staged = { ...corrected, start: "2026-01-01T11:00:00-02:00" };
+  const saved = { ...corrected, stravaId: "2", title: "Saved", start: "2026-01-01T15:00:00+03:00" };
+  await db.query(
+    `INSERT INTO activity_files VALUES
+     ($1,$2,$3,$4,now(),time_add(now(),60000)),
+     ($1,$2,'2',$5,now(),time_add(now(),-1)),
+     ($6,$2,'3',$7,now(),time_add(now(),60000))`,
+    [
+      ownerId,
+      source.id,
+      staged.stravaId,
+      staged,
+      { ...saved, title: "Expired" },
+      randomUUID(),
+      { ...saved, stravaId: "3" },
+    ],
+  );
+  await db.query(
+    `INSERT INTO sync_records VALUES
+     ($1,$2,$3,$4,now()),($1,$2,'2',$5,now()),($1,$2,'2',$6,time_add(now(),-1000))`,
+    [
+      ownerId,
+      source.id,
+      staged.stravaId,
+      corrected,
+      { ...saved, _sync: { version: "1" } },
+      { ...saved, title: "Older" },
+    ],
+  );
+  const filters = listSchema.parse({ after: "2026-01-01T12:00:00Z", before: "2026-01-01T14:00:00Z" });
+  assert.deepEqual(await listActivities(app, source, filters, signal), [staged, saved]);
+  assert.deepEqual(await readSource(app, source, saved.stravaId, signal), saved);
+});
+
 test("recovery freezes the ordered count-limited batch and reuses receipts only for its own step", async (t) => {
-  const db = new Pool();
+  const db: Database = new Pool();
   t.after(() => db.end());
   const stored = new Map<string, unknown>();
   const ctx = {
@@ -240,7 +326,7 @@ function resume(
   state: string,
   overrides: { collision?: string; version?: string; hash?: string } = {},
 ) {
-  const db = new Pool();
+  const db: Database = new Pool();
   t.after(() => db.end());
   const jobId = randomUUID();
   const activityId = randomUUID();

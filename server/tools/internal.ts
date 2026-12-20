@@ -10,6 +10,7 @@ import {
   type ToolDefinition,
 } from "../../shared/index.js";
 import type { NativeConnector } from "../core.js";
+import { isSqlite, like, lock } from "../db.js";
 import { conflict, invalid, notFound } from "../errors.js";
 import { page } from "../pages.js";
 import { whileLeased } from "../workflow/progress.js";
@@ -86,7 +87,7 @@ const automations: NativeConnector = {
       const input = listInput.parse(call.input);
       return page(
         app.db,
-        `SELECT ${columns} FROM automations WHERE owner_id=$1 AND name ILIKE $2 ORDER BY name,id`,
+        `SELECT ${columns} FROM automations WHERE owner_id=$1 AND name ${like(app.db)} $2 ORDER BY name,id`,
         [run.ownerId, `%${input.q}%`],
         input,
       );
@@ -108,7 +109,7 @@ const automations: NativeConnector = {
       const target = await client.query(
         `SELECT a.id FROM automations a JOIN approvals p ON p.owner_id=a.owner_id
          WHERE a.owner_id=$1 AND a.id=$2 AND p.execution_id=$3 AND p.key=$4 AND p.status='approved'
-           AND p.details->'automation'->>'revision'=a.updated_at::text FOR SHARE OF a`,
+           AND p.details->'automation'->>'revision'=CAST(a.updated_at AS text) ${lock(client, "FOR SHARE OF a")}`,
         [run.ownerId, automationId, run.id, `tool:${ctx.key}`],
       );
       if (!target.rowCount) throw conflict("The approved automation changed");
@@ -162,15 +163,16 @@ const history: NativeConnector = {
   ),
   async execute({ app, run }, call) {
     const input = historyInput.parse(call.input);
+    const since = isSqlite(app.db) && input.since ? new Date(input.since) : input.since;
     return page(
       app.db,
       `SELECT id,name,automation_id AS "automationId",status,source,dry_run AS "dryRun",
         created_at AS "createdAt",started_at AS "startedAt",finished_at AS "finishedAt",error
-       FROM executions WHERE owner_id=$1 AND name ILIKE $2
-         AND ($3::uuid IS NULL OR automation_id=$3) AND ($4::text IS NULL OR status=$4)
-         AND ($5::timestamptz IS NULL OR created_at >= $5)
+       FROM executions WHERE owner_id=$1 AND name ${like(app.db)} $2
+         AND (automation_id=$3 OR $3 IS NULL) AND (status=$4 OR $4 IS NULL)
+         AND (created_at >= $5 OR $5 IS NULL)
        ORDER BY created_at DESC,id`,
-      [run.ownerId, `%${input.q}%`, input.automationId, input.status, input.since],
+      [run.ownerId, `%${input.q}%`, input.automationId, input.status, since],
       input,
     );
   },

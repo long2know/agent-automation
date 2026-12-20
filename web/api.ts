@@ -8,6 +8,7 @@ import {
   type Audit,
   type Automation,
   type AutomationInput,
+  type AzureCredit,
   type ChatResponse,
   type Connection,
   type ConnectionInput,
@@ -29,6 +30,7 @@ import {
   type MigrationResult,
   type ModelInfo,
   type ModelRef,
+  modelRef,
   type Notification,
   type Page,
   type Platform,
@@ -44,6 +46,7 @@ import {
   type ToolDefinition,
   type Trigger,
   type User,
+  type WebSearch,
 } from "../shared/index.js";
 
 export type PageParams = { q?: string; offset?: number; limit?: number };
@@ -82,14 +85,22 @@ const sessionSchema = z.object({
   }),
   copilotEnabled: z.boolean(),
   stravaEnabled: z.boolean(),
+  logoutUrl: z.url().optional(),
+  canViewAzureCredit: z.boolean().optional(),
+  azureDefault: modelRef.optional(),
 }) satisfies z.ZodType<Session>;
+
+export const basePath =
+  typeof document === "undefined"
+    ? ""
+    : (document.querySelector("base")?.getAttribute("href") ?? "/").replace(/\/$/, "");
 
 function url(path: string, params?: Params) {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(params ?? {})) {
     if (value !== undefined) query.set(name, String(value));
   }
-  return `/api/${path}${query.size ? `?${query}` : ""}`;
+  return `${basePath}/api/${path}${query.size ? `?${query}` : ""}`;
 }
 
 function item(resource: string, id: string) {
@@ -256,6 +267,7 @@ type ChatInput = {
   conversationId?: string;
   model?: ModelRef | null;
   reasoning?: Reasoning | null;
+  webSearch?: WebSearch;
 };
 type ToolInput = { name: string; input: Fields; connectionId?: string; dryRun?: boolean };
 type ExecutionFilters = { automationId?: string; conversationId?: string; status?: ExecutionStatus };
@@ -269,6 +281,7 @@ export const api = {
   },
   updateSettings: (settings: Settings, signal?: AbortSignal) => put<User>("settings", settings, signal),
   dashboard: (signal?: AbortSignal) => get<Dashboard>("dashboard", signal),
+  azureCredit: (signal?: AbortSignal) => get<AzureCredit>("azure/credit", signal),
   search: (q: string, signal?: AbortSignal) => get<SearchHit[]>("search", signal, { q }),
   admin: {
     users: (params?: PageParams, signal?: AbortSignal) => page<ManagedUser>("admin/users", params, signal),
@@ -301,6 +314,7 @@ export const api = {
   },
   connectors: (signal?: AbortSignal) => get<Manifest[]>("connectors", signal),
   tools: (signal?: AbortSignal) => get<ToolDefinition[]>("tools", signal),
+  nativeTools: (signal?: AbortSignal) => get<ToolDefinition[]>("tools", signal, { scope: "native" }),
   runTool: (input: ToolInput, signal?: AbortSignal) => post<Execution>("tools/run", input, signal),
   previewSchedule: (trigger: Trigger, signal?: AbortSignal) =>
     post<SchedulePreview>("schedules/preview", trigger, signal),

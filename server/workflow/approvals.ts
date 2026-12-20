@@ -1,8 +1,7 @@
-import type { PoolClient } from "pg";
 import { z } from "zod";
 import { type Approval, type Fields, id, pageSchema } from "../../shared/index.js";
-import type { Register, RunContext } from "../core.js";
-import { audit, transaction } from "../db.js";
+import type { DbClient, Register, RunContext } from "../core.js";
+import { audit, jsonEqual, like, lock, sql, transaction } from "../db.js";
 import { AppError, conflict, notFound, Suspension } from "../errors.js";
 import { page, params } from "../pages.js";
 import { assertSafeData } from "../tools/validation.js";
@@ -16,7 +15,7 @@ const filter = pageSchema.extend({
 const decision = z.strictObject({ approve: z.boolean() });
 
 async function record(
-  client: PoolClient,
+  client: DbClient,
   ownerId: string,
   executionId: string,
   approvalId: string,
@@ -41,9 +40,10 @@ export async function approve(ctx: RunContext, key: string, action: string, deta
   const request = await whileLeased(ctx, async (client): Promise<Request> => {
     const args = [run.ownerId, run.id, key, action, JSON.stringify(details)];
     const { rows } = await client.query<Request & { matches: boolean; overdue: boolean }>(
-      `SELECT id,status,expires_at AS "expiresAt",expires_at<=clock_timestamp() AS overdue,
-        action=$4 AND details=$5::jsonb AS matches
-       FROM approvals WHERE owner_id=$1 AND execution_id=$2 AND key=$3 FOR UPDATE`,
+      `SELECT id,status,expires_at AS "expiresAt",
+        expires_at<=clock_timestamp() AS ${sql(client, "overdue", '"bool:overdue"')},
+        action=$4 AND ${jsonEqual(client, "details", "$5")} AS ${sql(client, "matches", '"bool:matches"')}
+       FROM approvals WHERE owner_id=$1 AND execution_id=$2 AND key=$3 ${lock(client)}`,
       args,
     );
     const existing = rows[0];
@@ -57,9 +57,14 @@ export async function approve(ctx: RunContext, key: string, action: string, deta
       await record(client, run.ownerId, run.id, existing.id, "expired");
       return { ...existing, status: "expired" };
     }
+    const expiry = sql(
+      client,
+      "clock_timestamp()+$6*interval '1 second'",
+      "time_add(clock_timestamp(),$6*1000)",
+    );
     const created = await client.query<Request>(
       `INSERT INTO approvals (owner_id,execution_id,key,action,details,expires_at)
-       VALUES ($1,$2,$3,$4,$5::jsonb,clock_timestamp()+$6*interval '1 second')
+       VALUES ($1,$2,$3,$4,$5,${expiry})
        RETURNING id,status,expires_at AS "expiresAt"`,
       [...args, run.spec.approvalSeconds],
     );
@@ -98,8 +103,8 @@ export const registerApprovalRoutes: Register = (api, app) => {
       app.db,
       `SELECT * FROM (
         SELECT ${columns},CASE WHEN status='pending' AND expires_at<=now() THEN 'expired' ELSE status END AS status
-        FROM approvals WHERE owner_id=$1 AND ($2::uuid IS NULL OR execution_id=$2) AND action ILIKE $3
-       ) a WHERE ($4::text IS NULL OR status=$4) ORDER BY "createdAt" DESC,id`,
+        FROM approvals WHERE owner_id=$1 AND (execution_id=$2 OR $2 IS NULL) AND action ${like(app.db)} $3
+       ) a WHERE (status=$4 OR $4 IS NULL) ORDER BY "createdAt" DESC,id`,
       [request.user.id, executionId, `%${q}%`, status],
       request.query,
     );
@@ -112,9 +117,9 @@ export const registerApprovalRoutes: Register = (api, app) => {
     const result = await transaction(app.db, async (client) => {
       // Worker suspension and cancellation lock the execution before its approval.
       const { rows } = await client.query<{ id: string; active: boolean }>(
-        `SELECT e.id,e.status IN ('running','approval') AND NOT e.cancel_requested AS active
+        `SELECT e.id,e.status IN ('running','approval') AND NOT e.cancel_requested AS ${sql(client, "active", '"bool:active"')}
          FROM approvals a JOIN executions e ON e.id=a.execution_id AND e.owner_id=a.owner_id
-         WHERE a.owner_id=$1 AND a.id=$2 FOR UPDATE OF e`,
+         WHERE a.owner_id=$1 AND a.id=$2 ${lock(client, "FOR UPDATE OF e")}`,
         [ownerId, approvalId],
       );
       const run = rows[0];

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolGrant } from "../../shared/index.js";
 import type { RunContext, ToolCall } from "../core.js";
+import { jsonEqual } from "../db.js";
 import { AppError, conflict, forbidden, invalid, Suspension, ToolFailure, unsupported } from "../errors.js";
 import { whileLeased } from "../workflow/progress.js";
 import { callSchema, type PreparedTool, withTool } from "./policy.js";
@@ -21,13 +22,13 @@ function reserve(ctx: RunContext, call: ToolCall, tool: PreparedTool, repeatable
   return whileLeased(ctx, async (db) => {
     const { rows } = await db.query<{ status: Status; output: unknown }>(
       `INSERT INTO tool_invocations AS t (execution_id,key,name,connection_id,input,status,effect,resumable)
-       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (execution_id,key) DO UPDATE SET
          effect=excluded.effect,resumable=excluded.resumable,
          status=CASE WHEN t.status IN ('succeeded','partial','approval','needs_reconciliation') THEN t.status
                      WHEN $9 THEN excluded.status ELSE 'needs_reconciliation' END
        WHERE t.name=excluded.name AND t.connection_id IS NOT DISTINCT FROM excluded.connection_id
-         AND t.input=excluded.input
+         AND ${jsonEqual(db, "t.input", "excluded.input")}
          AND (t.effect IS NULL OR (t.effect=excluded.effect AND t.resumable=excluded.resumable))
        RETURNING status,output`,
       [
@@ -57,7 +58,7 @@ async function update(
 ) {
   await whileLeased(ctx, async (db) => {
     const result = await db.query(
-      `UPDATE tool_invocations SET status=$4,output=$5::jsonb,error=$6,duration_ms=$7
+      `UPDATE tool_invocations SET status=$4,output=$5,error=$6,duration_ms=$7
        WHERE execution_id=$1 AND key=$2 AND status=$3`,
       [
         ctx.run.id,

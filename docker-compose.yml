@@ -1,122 +1,64 @@
-x-service: &service
-  cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
-  stop_grace_period: 1m
-  pids_limit: 256
-  mem_limit: 1g
-  cpus: 1.0
-  logging:
-    driver: local
-    options:
-      max-size: "10m"
-      max-file: "3"
-
-x-image: &image
-  <<: *service
-  image: agent-automation:local
-  pull_policy: never
-  init: true
-  read_only: true
-  tmpfs:
-    - /home/node:rw,noexec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700
-    - /app/.copilot-runtime:rw,noexec,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0700
-
-x-database: &database
-  PGHOST: ${PGHOST:-db}
-  PGPORT: ${PGPORT:-5432}
-  PGUSER: ${PGUSER:-agent_automation}
-  PGDATABASE: ${PGDATABASE:-agent_automation}
-  PGPASSWORD_FILE: /run/secrets/pg_password
-
-x-runtime: &runtime
-  <<: *image
-  restart: unless-stopped
-  stop_grace_period: 2m
-  depends_on:
-    db:
-      condition: service_healthy
-    migrate:
-      condition: service_completed_successfully
-  networks:
-    default:
-      gw_priority: 1
-    database:
-  environment:
-    <<: *database
-    ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
-    PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN in .env}
-    TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set TRUSTED_PROXIES in .env}
-    ADMIN_GROUP: ${ADMIN_GROUP:-agent-automation-admins}
-    ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
-    HOST: ${HOST:-0.0.0.0}
-    PORT: ${PORT:-3000}
-    LOG_LEVEL: ${LOG_LEVEL:-info}
-    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
-    UPLOAD_BYTES: ${UPLOAD_BYTES:-16777216}
-    GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-    GITHUB_CLIENT_SECRET_FILE: /run/secrets/github_client_secret
-    STRAVA_CLIENT_ID: ${STRAVA_CLIENT_ID:-}
-    STRAVA_CLIENT_SECRET_FILE: /run/secrets/strava_client_secret
-    ALLOW_STRAVA_API: ${ALLOW_STRAVA_API:-false}
-  secrets: [pg_password, encryption_keys, github_client_secret, strava_client_secret]
-
-x-health: &health
-  interval: 15s
-  timeout: 8s
-  start_period: 20s
-  retries: 3
-
 services:
-  db:
-    <<: *service
-    image: postgres:18-trixie
-    user: postgres
+  agent-automation:
+    image: ${AGENT_AUTOMATION_PRODUCTION_IMAGE:-ghcr.io/long2know/agent-automation:latest}
+    container_name: agent-automation
+    platform: linux/amd64
+    pull_policy: ${AGENT_AUTOMATION_PULL_POLICY:-always}
+    init: true
     restart: unless-stopped
-    shm_size: 128m
-    networks: [database]
+    stop_grace_period: 1m
+    user: ${AGENT_AUTOMATION_UID:-1000}:${AGENT_AUTOMATION_GID:-1000}
     environment:
-      POSTGRES_DB: ${PGDATABASE:-agent_automation}
-      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-      APP_USER: ${PGUSER:-agent_automation}
-    secrets: [postgres_password, pg_password]
-    volumes:
-      - postgres:/var/lib/postgresql
-      - ./deploy/init-db.sql:/docker-entrypoint-initdb.d/010-app.sql:ro
-    healthcheck:
-      <<: *health
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d \"$${POSTGRES_DB}\""]
-
-  # Build once. Both long-running services use this same local image.
-  migrate:
-    <<: *image
-    build: .
-    command: ["npm", "run", "migrate"]
-    restart: "no"
-    networks: [database]
-    depends_on:
-      db:
-        condition: service_healthy
-    environment: *database
-    secrets: [pg_password]
-    healthcheck:
-      disable: true
-
-  api:
-    <<: *runtime
+      BASE_URL: ${AGENT_AUTOMATION_BASE_URL:-${BASE_URL:-/}}
+      PUBLIC_ORIGIN: ${AGENT_AUTOMATION_PUBLIC_ORIGIN:-${PUBLIC_ORIGIN:-}}
+      TRUSTED_PROXIES: ${AGENT_AUTOMATION_TRUSTED_PROXIES:-${TRUSTED_PROXIES:-172.30.42.1}}
+      REQUIRE_PROXY_SECRET: "${AGENT_AUTOMATION_REQUIRE_PROXY_SECRET:-false}"
+      PROXY_SECRET: ${AGENT_AUTOMATION_PROXY_SECRET:-}
+      AUTHENTIK_LOGOUT_URL: ${AUTHENTIK_LOGOUT_URL:-}
+      ADMIN_GROUP: ${AGENT_AUTOMATION_ADMIN_GROUP:-agent-automation-admins}
+      ALLOWED_ORIGINS: ${AGENT_AUTOMATION_ALLOWED_ORIGINS:-}
+      ENCRYPTION_KEYS: ${AGENT_AUTOMATION_ENCRYPTION_KEY:?Set AGENT_AUTOMATION_ENCRYPTION_KEY in .env}
+      GITHUB_CLIENT_ID: ${AGENT_AUTOMATION_COPILOT_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${AGENT_AUTOMATION_COPILOT_CLIENT_SECRET:-}
+      AZURE_CREDIT_VIEWER: ${AGENT_AUTOMATION_AZURE_CREDIT_VIEWER:-}
+      AZURE_CREDIT_MONTHLY_USD: ${AGENT_AUTOMATION_AZURE_CREDIT_MONTHLY_USD:-}
+      AZURE_CREDIT_SUBSCRIPTION_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_SUBSCRIPTION_ID:-}
+      AZURE_CREDIT_TENANT_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_TENANT_ID:-}
+      AZURE_CREDIT_CLIENT_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_ID:-}
+      AZURE_CREDIT_CLIENT_SECRET: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_SECRET:-}
+      AZURE_OPENAI_API_KEY: ${AGENT_AUTOMATION_AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_API_MODE: ${AGENT_AUTOMATION_AZURE_OPENAI_API_MODE:-auto}
+      AZURE_OPENAI_API_VERSION: ${AGENT_AUTOMATION_AZURE_OPENAI_API_VERSION:-}
+      AZURE_OPENAI_DEPLOYMENT: ${AGENT_AUTOMATION_AZURE_OPENAI_DEPLOYMENT:-}
+      AZURE_OPENAI_DEFAULT_MODELS: ${AGENT_AUTOMATION_AZURE_OPENAI_DEFAULT_MODELS:-}
+      AZURE_OPENAI_ENDPOINT: ${AGENT_AUTOMATION_AZURE_OPENAI_ENDPOINT:-}
+      AZURE_RESOURCE_NAME: ${AGENT_AUTOMATION_AZURE_RESOURCE_NAME:-}
+      AZURE_USERS: ${AGENT_AUTOMATION_AZURE_USERS:-}
+      SEARCH_ENABLED: "${AGENT_AUTOMATION_SEARCH_ENABLED:-true}"
+      SEARCH_ENDPOINT: ${AGENT_AUTOMATION_SEARCH_ENDPOINT:-}
+      BRAVE_API_KEY: ${AGENT_AUTOMATION_BRAVE_API_KEY:-}
+      BRAVE_MONTHLY_LIMIT: ${AGENT_AUTOMATION_BRAVE_MONTHLY_LIMIT:-1000}
+      ALLOW_STRAVA_API: "${AGENT_AUTOMATION_ALLOW_STRAVA_API:-false}"
+      STRAVA_CLIENT_ID: ${AGENT_AUTOMATION_STRAVA_CLIENT_ID:-}
+      STRAVA_CLIENT_SECRET: ${AGENT_AUTOMATION_STRAVA_CLIENT_SECRET:-}
+      SQLITE_PATH: /data/agent-automation.sqlite
+      DATABASE_URL: ${AGENT_AUTOMATION_DATABASE_URL:-}
     ports:
-      - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
+      - ${AGENT_AUTOMATION_HOST_PORT:-8931}:3000
+    volumes:
+      - ${DOCKER_DATA:?Set DOCKER_DATA in .env}/agent-automation/data:/data
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /home/node:rw,noexec,nosuid,nodev,size=64m,uid=${AGENT_AUTOMATION_UID:-1000},gid=${AGENT_AUTOMATION_GID:-1000},mode=0700
+      - /app/.copilot-runtime:rw,noexec,nosuid,nodev,size=128m,uid=${AGENT_AUTOMATION_UID:-1000},gid=${AGENT_AUTOMATION_GID:-1000},mode=0700
     healthcheck:
-      <<: *health
       test: ["CMD", "node", "dist/server/probe.js", "/ready"]
-
-  worker:
-    <<: *runtime
-    command: ["node", "dist/server/worker.js"]
-    cpus: 2.0
-    mem_limit: 2g
-    healthcheck:
-      <<: *health
-      test: ["CMD", "node", "dist/server/worker.js", "--health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
 
 networks:
   default:
@@ -124,20 +66,3 @@ networks:
       config:
         - subnet: 172.30.42.0/28
           gateway: 172.30.42.1
-  database:
-    internal: true
-
-volumes:
-  postgres:
-
-secrets:
-  postgres_password:
-    file: ${POSTGRES_PASSWORD_FILE:-./secrets/postgres_password}
-  pg_password:
-    file: ${PGPASSWORD_FILE:-./secrets/pg_password}
-  encryption_keys:
-    file: ${ENCRYPTION_KEYS_FILE:-./secrets/encryption_keys}
-  github_client_secret:
-    file: ${GITHUB_CLIENT_SECRET_FILE:-./secrets/github_client_secret}
-  strava_client_secret:
-    file: ${STRAVA_CLIENT_SECRET_FILE:-./secrets/strava_client_secret}

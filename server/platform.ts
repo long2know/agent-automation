@@ -11,25 +11,29 @@ import {
 import { requireAdmin } from "./auth.js";
 import { verifyModel } from "./connections.js";
 import type { Register } from "./core.js";
-import { audit, transaction } from "./db.js";
+import { canViewCredit } from "./credit.js";
+import { audit, like, transaction } from "./db.js";
 import { invalid, notFound } from "./errors.js";
+import { managedDefault } from "./managed.js";
 import { page, params } from "./pages.js";
 import { cancelOwnerRuns } from "./scheduler/lifecycle.js";
 
 const publicUser = "id,name,enabled,admin";
 
 export const registerPlatformRoutes: Register = (api, app) => {
-  api.get(
-    "/api/session",
-    async (request) =>
-      ({
-        user: request.user,
-        copilotEnabled: Boolean(app.config.githubClientId),
-        stravaEnabled: Boolean(
-          app.config.allowStravaApi && app.config.stravaClientId && app.config.stravaClientSecret,
-        ),
-      }) satisfies Session,
-  );
+  const match = like(app.db);
+  api.get("/api/session", async (request) => {
+    return {
+      user: request.user,
+      copilotEnabled: Boolean(app.config.githubClientId),
+      logoutUrl: app.config.logoutUrl,
+      canViewAzureCredit: await canViewCredit(app, request.user.id),
+      azureDefault: await managedDefault(app, request.user.id),
+      stravaEnabled: Boolean(
+        app.config.allowStravaApi && app.config.stravaClientId && app.config.stravaClientSecret,
+      ),
+    } satisfies Session;
+  });
   api.put("/api/settings", async (request) => {
     const settings = settingsSchema.parse(request.body);
     if (settings.model) await verifyModel(app, request.user.id, settings.model);
@@ -48,7 +52,7 @@ export const registerPlatformRoutes: Register = (api, app) => {
         UNION ALL SELECT id,title,'chat' FROM conversations WHERE owner_id=$1
         UNION ALL SELECT id,name,'connections' FROM connections WHERE owner_id=$1 AND deleted_at IS NULL
         UNION ALL SELECT id,name,'history' FROM executions WHERE owner_id=$1
-      ) hits WHERE label ILIKE $2 ORDER BY area,label LIMIT 25`,
+      ) hits WHERE label ${match} $2 ORDER BY area,label LIMIT 25`,
       [request.user.id, `%${q}%`],
     );
     return rows;
@@ -58,7 +62,7 @@ export const registerPlatformRoutes: Register = (api, app) => {
     const { q } = pageSchema.parse(request.query);
     return page<ManagedUser>(
       app.db,
-      `SELECT ${publicUser} FROM users WHERE name ILIKE $1 ORDER BY name,id`,
+      `SELECT ${publicUser} FROM users WHERE name ${match} $1 ORDER BY name,id`,
       [`%${q}%`],
       request.query,
     );
@@ -99,9 +103,9 @@ export const registerPlatformRoutes: Register = (api, app) => {
     const { q } = pageSchema.parse(request.query);
     return page<Audit>(
       app.db,
-      `SELECT a.id,u.name AS actor,a.action,a.resource_id AS "resourceId",
+      `SELECT CAST(a.id AS text) AS id,u.name AS actor,a.action,a.resource_id AS "resourceId",
       a.details,a.created_at AS "createdAt" FROM audit_events a JOIN users u ON u.id=a.owner_id
-      WHERE u.name ILIKE $1 OR a.action ILIKE $1 ORDER BY a.id DESC`,
+      WHERE u.name ${match} $1 OR a.action ${match} $1 ORDER BY a.id DESC`,
       [`%${q}%`],
       request.query,
     );

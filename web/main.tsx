@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
-import { ApiFailure, api } from "./api";
+import { ApiFailure, api, basePath } from "./api";
 import { Boundary } from "./Boundary";
 import { useMedia } from "./media";
 import { Shell } from "./Shell";
@@ -102,7 +102,7 @@ if (!root) throw new Error("Application root is missing");
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={client}>
-      <BrowserRouter>
+      <BrowserRouter basename={basePath || "/"}>
         <Application />
       </BrowserRouter>
     </QueryClientProvider>

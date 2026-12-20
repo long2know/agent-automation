@@ -73,3 +73,48 @@ test("Compose database credentials with URL delimiters remain one credential", (
   });
   assert.equal(new URL(ipv6).hostname, "[2001:db8::1]");
 });
+
+test("SQLite is the file default, but an incomplete PostgreSQL configuration cannot switch stores", () => {
+  assert.equal(databaseUrl({}), "sqlite:/data/agent-automation.sqlite");
+  assert.equal(databaseUrl({ SQLITE_PATH: "/srv/automation.sqlite" }), "sqlite:/srv/automation.sqlite");
+  assert.equal(databaseUrl({ ...env, SQLITE_PATH: "/data/ignored.sqlite" }), env.DATABASE_URL);
+  assert.throws(() => databaseUrl({ PGHOST: "db", SQLITE_PATH: "/data/other.sqlite" }), /PostgreSQL/);
+  assert.throws(() => databaseUrl({ SQLITE_PATH: "../other.sqlite" }), /absolute/);
+});
+
+test("public URLs separate the mount from the write origin and reject unsafe settings", () => {
+  const mounted = loadConfig({ ...env, BASE_URL: "https://portal.example.test/apps/jobs/" });
+  assert.equal(mounted.publicOrigin, "https://portal.example.test");
+  assert.equal(mounted.basePath, "/apps/jobs");
+  assert.equal(mounted.logoutUrl, "https://portal.example.test/outpost.goauthentik.io/sign_out");
+  for (const BASE_URL of ["relative", "//other", "/a/../b", "/x?query", "https://user@example.test/path"]) {
+    assert.throws(() => loadConfig({ ...env, BASE_URL }));
+  }
+  assert.throws(() => loadConfig({ ...env, AUTHENTIK_LOGOUT_URL: "javascript:void(0)" }));
+  assert.throws(() => loadConfig({ ...env, REQUIRE_PROXY_SECRET: "true" }));
+  assert.throws(() => loadConfig({ ...env, PROXY_SECRET: env.ENCRYPTION_KEYS }));
+});
+
+test("operator defaults and search settings require exact deployments and a fixed search host", () => {
+  const azure = {
+    ...env,
+    AZURE_OPENAI_API_KEY: "synthetic",
+    AZURE_OPENAI_DEPLOYMENT: "small,chat",
+    AZURE_RESOURCE_NAME: "example",
+  };
+  const config = loadConfig({
+    ...azure,
+    AZURE_OPENAI_DEFAULT_MODELS: "chat:chat",
+    SEARCH_ENDPOINT: "http://search:8080",
+  });
+  assert.equal(config.azure?.config.endpoint, "https://example.openai.azure.com");
+  assert.equal(config.azure?.config.defaultModel, "chat");
+  assert.equal(config.azure?.config.memoryModel, "small");
+  assert.equal(config.search?.endpoint, "http://search:8080");
+  for (const AZURE_OPENAI_DEFAULT_MODELS of ["chat:unknown", "invalid:small", "memory:small,memory:chat"]) {
+    assert.throws(() => loadConfig({ ...azure, AZURE_OPENAI_DEFAULT_MODELS }));
+  }
+  assert.throws(() => loadConfig({ ...env, AZURE_OPENAI_API_KEY: "synthetic" }));
+  assert.throws(() => loadConfig({ ...env, AZURE_CREDIT_VIEWER: "authentik:bob" }));
+  assert.throws(() => loadConfig({ ...env, SEARCH_ENDPOINT: "https://user@search.test/" }));
+});

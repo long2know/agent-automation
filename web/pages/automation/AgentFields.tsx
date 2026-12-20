@@ -1,9 +1,10 @@
 import { Badge, Body1Strong, Caption1, Select } from "@fluentui/react-components";
 import { Link } from "react-router-dom";
-import type { Agent, AgentStep, ToolDefinition } from "../../../shared/index.js";
+import { type Agent, type AgentStep, type ToolDefinition, webSearch } from "../../../shared/index.js";
 import { allPages, api } from "../../api";
 import { useResource, useSession } from "../../hooks";
 import { ErrorState, FormField, ModelPicker, useUiStyles } from "../../ui";
+import { searchLabels, searchOptions } from "../chat/search";
 import type { StepProps } from "./definitions";
 import { Choice, TemplateField, useConnections, useEditorStyles } from "./Fields";
 
@@ -55,7 +56,7 @@ type Props = StepProps<AgentStep> & { agents: Agent[]; tools: ToolDefinition[] }
 
 export function AgentFields({ step, change, error, variables, agents, tools }: Props) {
   const ui = useUiStyles();
-  const { user } = useSession();
+  const { user, azureDefault } = useSession();
   const agent = agents.find((a) => a.id === step.agentId);
   const conversations = useResource(
     ["conversations", "automation-options"],
@@ -63,7 +64,8 @@ export function AgentFields({ step, change, error, variables, agents, tools }: P
     { enabled: step.session === "conversation" && !!agent },
   );
   const options = conversations.data?.filter((conversation) => conversation.agentId === step.agentId);
-  const inherited = agent?.model ?? user.settings.model;
+  const inherited = agent?.model ?? user.settings.model ?? azureDefault;
+  const search = searchOptions(agent, step.model ?? inherited, undefined, tools);
   return (
     <>
       <FormField
@@ -155,6 +157,7 @@ export function AgentFields({ step, change, error, variables, agents, tools }: P
       <Body1Strong>Model override</Body1Strong>
       <ModelPicker
         value={step.model}
+        inherited={inherited}
         onChange={(model) => change({ model })}
         reasoning={step.reasoning}
         onReasoningChange={(reasoning) => change({ reasoning })}
@@ -162,9 +165,35 @@ export function AgentFields({ step, change, error, variables, agents, tools }: P
       {!step.model && (
         <Caption1 className={ui.muted}>
           {inherited
-            ? `Inherits ${inherited.model} from ${agent?.model ? "the agent" : "your settings"}.`
+            ? `Inherits ${inherited.model} from ${agent?.model ? "the agent" : user.settings.model ? "your settings" : "managed Azure"}.`
             : "Uses an authorized system default if configured. Otherwise choose a model."}
         </Caption1>
+      )}
+      {(search.allowed.length > 0 || step.webSearch) && (
+        <FormField
+          label="Web search"
+          hint="Only granted tools can send a public query. No fallback if the selected service fails."
+        >
+          <Select
+            value={step.webSearch ?? ""}
+            onChange={(_, data) =>
+              change({ webSearch: data.value ? webSearch.parse(data.value) : undefined })
+            }
+          >
+            <option value="">Use agent permissions</option>
+            <option value="off">Off</option>
+            {step.webSearch && step.webSearch !== "off" && !search.allowed.includes(step.webSearch) && (
+              <option disabled value={step.webSearch}>
+                {searchLabels[step.webSearch]} (unavailable)
+              </option>
+            )}
+            {search.allowed.map((provider) => (
+              <option key={provider} value={provider}>
+                {searchLabels[provider]}
+              </option>
+            ))}
+          </Select>
+        </FormField>
       )}
       {agent && <Permissions agent={agent} tools={tools} />}
     </>

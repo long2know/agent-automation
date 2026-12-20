@@ -32,6 +32,7 @@ or tool result never grant access. The API and worker use the same registry.
 | `history.list` | Same paging plus optional `automationId`, `status` and ISO `since` (creation time). Returns owner-scoped run summaries, not prompts or results. |
 | `notifications.send` | `message`. Queues a notification for the execution owner. |
 | `notifications.sendWebhook` | `message` and a **bound webhook connection**. No destination URL in tool input. Queued does not mean delivered. |
+| `search.brave`, `search.searxng`, `search.azure` | One public `query` (1–300 characters). These are communication operations, not local reads. Azure requires a bound Responses connection. See [web search](providers.md#web-search). |
 | `example.echo` | `text` (up to 4,000 characters). Returns `{text}` unchanged. |
 
 Provider tests use model discovery; disconnects use the provider adapter. Fitness

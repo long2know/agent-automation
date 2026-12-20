@@ -1,13 +1,22 @@
 import type { UseFormReturn } from "react-hook-form";
 import { z } from "zod";
 import {
+  type AzureApiMode,
   type Connection,
   type ConnectionConfig,
   type ConnectionInput,
   type ConnectionKind,
   type Credentials,
   connectionSchema,
+  type User,
 } from "../../../shared/index.js";
+
+export const azureModes: Record<AzureApiMode, string> = {
+  auto: "Automatic",
+  responses: "Responses",
+  "chat-completions": "Chat Completions",
+  "chat-only": "Chat only (no tools)",
+};
 
 export const services: Record<ConnectionKind, string> = {
   azure: "Azure OpenAI",
@@ -51,6 +60,13 @@ export function interactive(connection: Connection) {
   return connection.config.auth === "device" || connection.config.auth === "oauth";
 }
 
+export function connectionPermissions(connection: Connection, user: User) {
+  const canManage = !connection.managed && connection.ownerId === user.id;
+  const canEdit =
+    canManage && connection.status !== "disconnecting" && (connection.visibility === "private" || user.admin);
+  return { canManage, canEdit };
+}
+
 export function deployment() {
   return { id: "", tools: true, structured: false, reasoning: [] };
 }
@@ -69,6 +85,7 @@ export function initialValues(kind: ConnectionKind, connection?: Connection): Co
   }
   const config: ConnectionConfig = { auth: authentication[kind][0] };
   if (kind === "azure") {
+    config.apiMode = "auto";
     config.apiVersion = "v1";
     config.deployments = [deployment()];
   }
@@ -146,6 +163,7 @@ export function editorSchema(previous?: Connection) {
         names.add(id);
       });
       if (config.defaultModel && !names.has(config.defaultModel)) delete config.defaultModel;
+      if (config.memoryModel && !names.has(config.memoryModel)) delete config.memoryModel;
     }
 
     // A partial Entra rotation would replace the entire encrypted credential record.

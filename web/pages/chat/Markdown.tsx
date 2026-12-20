@@ -6,6 +6,7 @@ import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { useAction } from "../../hooks";
 import { ErrorState } from "../../ui";
+import { WebLink, webUrl } from "./WebLink";
 
 const useStyles = makeStyles({
   answer: {
@@ -100,12 +101,8 @@ const components: Components = {
   h2: "h3",
   img: ({ alt }) => <span>{alt ? `[Image omitted: ${alt}]` : "[Image omitted]"}</span>,
   a: ({ href, children }) => {
-    if (!href || !/^https?:\/\//i.test(href)) return <>{children}</>;
-    return (
-      <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-        {children}
-      </a>
-    );
+    const url = webUrl(href);
+    return url ? <WebLink url={url}>{children}</WebLink> : children;
   },
 };
 

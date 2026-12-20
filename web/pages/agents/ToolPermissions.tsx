@@ -8,6 +8,7 @@ import type { AgentInput, ToolDefinition, ToolGrant } from "../../../shared/inde
 import { api } from "../../api";
 import { useResource } from "../../hooks";
 import { ErrorState, FormField, Panel, StatusBadge, useUiStyles } from "../../ui";
+import { searchLabels, searchProvider } from "../chat/search";
 import { type agentEditor, jsonText, permissionDraft, syncTool } from "./definitions";
 import { JsonField, useChoices } from "./Fields";
 
@@ -34,20 +35,33 @@ export function ToolPermissions({ form }: { form: AgentForm }) {
     (c) => c.status !== "disconnected" && c.status !== "disconnecting",
   );
   const byId = new Map(available.map((connection) => [connection.id, connection]));
-  const catalog = (tools.data ?? []).filter(
-    (tool) =>
-      tool.agentAllowed !== false && (tool.connectionId ? byId.has(tool.connectionId) : !tool.connectionKind),
-  );
+  const catalog = (tools.data ?? []).filter((tool) => {
+    if (tool.agentAllowed === false) return false;
+    const search = searchProvider(tool.name);
+    if (search === "azure") return tool.connectionId && byId.get(tool.connectionId)?.kind === "azure";
+    if (search) return !tool.connectionId && !tool.connectionKind;
+    return tool.connectionId ? byId.has(tool.connectionId) : !tool.connectionKind;
+  });
   const assigned = new Set(fields.map(binding));
   const options = catalog.filter((tool) => !assigned.has(binding(tool)));
+  const searches = options.filter((tool) => searchProvider(tool.name));
   const selected = options.find((tool) => binding(tool) === selection);
   const destinations = available.filter((c) => c.kind === "endurain");
   const loading = tools.isPending || connections.isPending;
 
-  function connection(tool: Pick<ToolDefinition, "connectionId">) {
-    if (!tool.connectionId) return "Built in";
+  function connection(tool: Pick<ToolDefinition, "name" | "connectionId">) {
+    const search = searchProvider(tool.name);
+    if (!tool.connectionId) return search ? searchLabels[search] : "Built in";
     const found = byId.get(tool.connectionId);
-    return found ? `${found.name} · ${found.kind} · ${found.id.slice(0, 8)}` : tool.connectionId;
+    const label = search ? searchLabels[search] : found?.kind;
+    return found ? `${found.name} · ${label} · ${found.id.slice(0, 8)}` : tool.connectionId;
+  }
+  function option(tool: ToolDefinition) {
+    return (
+      <option key={binding(tool)} value={binding(tool)}>
+        {tool.name} · {connection(tool)} · {tool.effect}
+      </option>
+    );
   }
   function add() {
     if (!selected) return;
@@ -74,13 +88,16 @@ export function ToolPermissions({ form }: { form: AgentForm }) {
           <option value="">
             {loading ? "Loading…" : !options.length ? "No more available tools" : "Select a tool"}
           </option>
-          {options.map((tool) => (
-            <option key={binding(tool)} value={binding(tool)}>
-              {tool.name} · {connection(tool)} · {tool.effect}
-            </option>
-          ))}
+          {searches.length > 0 && <optgroup label="Web search">{searches.map(option)}</optgroup>}
+          {options.filter((tool) => !searchProvider(tool.name)).map(option)}
         </Select>
       </FormField>
+      {(searches.length > 0 || fields.some((grant) => searchProvider(grant.name))) && (
+        <Caption1 className={ui.muted}>
+          Web search sends queries to the granted provider. Choose “Ask before execution” to review each
+          query. Azure Web IQ requires a tool-enabled Responses deployment on the same Azure connection.
+        </Caption1>
+      )}
       <div className={ui.row}>
         <Button
           type="button"

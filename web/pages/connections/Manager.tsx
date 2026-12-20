@@ -37,7 +37,7 @@ import {
 import { useAuthorization } from "./Authorization";
 import { ConnectionDetails } from "./ConnectionDetails";
 import { ConnectionEditor } from "./ConnectionEditor";
-import { isProvider, methods, services } from "./config";
+import { connectionPermissions, isProvider, methods, services } from "./config";
 import { refreshConnections } from "./refresh";
 
 type GridSource = { page: ReturnType<typeof usePage<Connection>> } | { items: Connection[] };
@@ -60,7 +60,10 @@ export function ConnectionGrid({
         <div>
           <Link to={`?id=${item.id}`}>{item.name}</Link>
           <div>
-            <Caption1 className={ui.muted}>{services[item.kind]}</Caption1>
+            <Caption1 className={ui.muted}>
+              {services[item.kind]}
+              {item.managed && " · Environment · Read-only"}
+            </Caption1>
           </div>
         </div>
       ),
@@ -172,12 +175,7 @@ function ConnectionOverlay({ kinds }: { kinds: ConnectionKind[] }) {
       </EditorDrawer>
     );
   }
-  if (
-    editing === id &&
-    connection.ownerId === user.id &&
-    (user.admin || connection.visibility === "private") &&
-    connection.status !== "disconnecting"
-  ) {
+  if (editing === id && connectionPermissions(connection, user).canEdit) {
     return (
       <ConnectionEditor
         key={`${id}:${connection.updatedAt}`}
@@ -205,6 +203,7 @@ function ConnectionOverlay({ kinds }: { kinds: ConnectionKind[] }) {
 interface PageProps {
   title: string;
   description: ReactNode;
+  actions?: ReactNode;
   providersOnly?: boolean;
   refreshing: boolean;
   refresh: () => void;
@@ -214,6 +213,7 @@ interface PageProps {
 export function ConnectionPage({
   title,
   description,
+  actions,
   providersOnly,
   refresh,
   refreshing,
@@ -227,6 +227,7 @@ export function ConnectionPage({
       description={description}
       actions={
         <>
+          {actions}
           <Button icon={<ArrowSyncRegular />} disabled={refreshing} onClick={refresh}>
             Refresh
           </Button>

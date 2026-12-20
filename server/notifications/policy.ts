@@ -1,5 +1,6 @@
 import type { AutomationInput, Execution, NotificationPolicy } from "../../shared/index.js";
 import type { Db, Delivery } from "../core.js";
+import { sql } from "../db.js";
 
 type Outcome = Pick<Execution, "status" | "result" | "error">;
 type SyncCall = { output: unknown };
@@ -181,14 +182,22 @@ export async function completion(
     policy === "state" ||
     (policy === "actionable" && (details.authorization || run.status === "failed") && !details.syncedCount)
   ) {
+    const needsAuthorization = sql(
+      db,
+      `t.output->'activities' @> '[{"status":"needs_authorization"}]'::jsonb`,
+      `json_type(t.output,'$.activities')='array' AND EXISTS (
+         SELECT 1 FROM json_each(t.output,'$.activities') a
+         WHERE CASE WHEN a.type='object' THEN a.value->>'status' END='needs_authorization'
+       )`,
+    );
     const { rows } = await db.query<Outcome & { authorization: boolean }>(
       `SELECT prior.status,prior.result,prior.error,EXISTS (
-         SELECT FROM execution_events v WHERE v.execution_id=prior.id
+         SELECT 1 FROM execution_events v WHERE v.execution_id=prior.id
            AND v.type='failed' AND v.data->>'code'='authorization_required'
        ) OR EXISTS (
-         SELECT FROM tool_invocations t WHERE t.execution_id=prior.id AND ${syncInvocation}
-           AND t.output->'activities' @> '[{"status":"needs_authorization"}]'::jsonb
-       ) AS authorization FROM executions prior
+         SELECT 1 FROM tool_invocations t WHERE t.execution_id=prior.id AND ${syncInvocation}
+           AND ${needsAuthorization}
+       ) AS ${sql(db, "authorization", '"bool:authorization"')} FROM executions prior
        WHERE prior.owner_id=$1 AND prior.automation_id=$2 AND prior.id<>$3 AND NOT prior.dry_run
          AND prior.status IN ('succeeded','failed','cancelled')
        ORDER BY prior.created_at DESC,prior.id DESC LIMIT 1`,

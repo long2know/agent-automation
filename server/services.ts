@@ -7,6 +7,7 @@ import { notifications } from "./notifications/index.js";
 import { providers } from "./providers/index.js";
 import { runAgent } from "./runtime/index.js";
 import { scheduler } from "./scheduler/index.js";
+import { searchConnectors } from "./search/index.js";
 import { internalConnectors, tools } from "./tools/index.js";
 import { createVault } from "./vault.js";
 import { executeWorkflow } from "./workflow/index.js";
@@ -19,15 +20,15 @@ export function services(config: Config, db = pool(config.databaseUrl)): App {
       remove: true,
     },
   });
-  db.on("error", () => log.error({ code: "database_connection" }, "Idle database connection failed"));
+  db.on?.("error", () => log.error({ code: "database_connection" }, "Idle database connection failed"));
   const vault = createVault(config.keys);
-  const native = [...internalConnectors, ...fitnessConnectors];
+  const native = [...internalConnectors, ...fitnessConnectors, ...searchConnectors(config)];
   return {
     config,
     db,
     log,
     vault,
-    connections: connectionStore({ db, vault }),
+    connections: connectionStore({ db, vault, config }),
     providers,
     tools,
     native,

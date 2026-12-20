@@ -48,7 +48,8 @@ server {
         auth_request_set $auth_groups $upstream_http_x_authentik_groups;
         add_header Set-Cookie $auth_cookie always;
 
-        proxy_pass http://127.0.0.1:3000;
+        # Preserve the full path (including BASE_URL). For the split PostgreSQL stack use port 3000.
+        proxy_pass http://127.0.0.1:8931;
         proxy_set_header Connection "";
         proxy_set_header Host $server_name;
         proxy_set_header X-Forwarded-Proto https;
@@ -57,6 +58,8 @@ server {
         proxy_set_header X-Authentik-Name $auth_name;
         proxy_set_header X-Authentik-Username $auth_username;
         proxy_set_header X-Authentik-Groups $auth_groups;
+        # If REQUIRE_PROXY_SECRET=true, include a protected file here that sets
+        # X-Agent-Automation-Proxy-Secret to the configured value, never a client header.
         proxy_set_header Origin $http_origin;
         proxy_set_header X-Agent-Automation $http_x_agent_automation;
         proxy_set_header Content-Type $http_content_type;

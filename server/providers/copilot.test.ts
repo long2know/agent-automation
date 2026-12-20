@@ -416,6 +416,30 @@ test("malformed arguments, duplicate or nested callbacks and noncustom runtime a
     await assert.rejects(providers.generate(app, input), { code: "unsupported" }, scenario);
 });
 
+test("a consumed search is validated as history but not offered again alongside other Copilot tools", async (t) => {
+  const { app, input, sessions, history } = fixture(t);
+  const search = {
+    ...operation,
+    name: "search.brave",
+    inputSchema: { type: "object", required: ["query"], properties: { query: { type: "string" } } },
+  };
+  input.tools = [operation];
+  const past = { id: "lookup", name: search.name, input: { query: "forecast" } };
+  input.messages.push(
+    { role: "assistant", content: "", calls: [past] },
+    { role: "tool", callId: past.id, content: "Sunny" },
+  );
+  await assert.rejects(providers.generate(app, input), { code: "invalid" });
+  input.historyTools = [search];
+  const reply = await providers.generate(app, input);
+  assert.equal(reply.text, "Sent");
+  assert.match(JSON.stringify(history), /forecast.*Sunny/);
+  const registered = sessions[0].tools?.definitions;
+  assert.equal(registered?.length, 1);
+  assert.equal(registered?.[0].parameters, operation.inputSchema);
+  assert.doesNotMatch(JSON.stringify(sessions[0].tools), /search_brave/);
+});
+
 test("orphaned or missing tool results cannot be imported as conversation history", async (t) => {
   const { app, input, lookups } = fixture(t);
   input.tools = [operation];

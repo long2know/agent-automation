@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Activity, SyncInput, SyncResult } from "../../shared/index.js";
 import type { Db, ResolvedConnection, RunContext } from "../core.js";
-import { transaction } from "../db.js";
+import { lock, sql, transaction } from "../db.js";
 import { AppError, conflict, forbidden, ToolFailure } from "../errors.js";
 import { whileLeased } from "../workflow/progress.js";
 import type { Endurain, ImportJob } from "./contracts.js";
@@ -19,6 +19,7 @@ import {
   preview,
   stopReason,
 } from "./plan.js";
+import { artifactExpiry, runningExecution } from "./records.js";
 import { checkSource } from "./strava.js";
 
 interface RecordState extends PriorImport {
@@ -73,13 +74,16 @@ async function claim(
         [...key, scope.sourceId, scope.destinationId, importKey(item.stravaId), item.title, item.activity],
       );
     }
+    const activityColumns = sql(
+      client,
+      "activity - '_sync' AS activity,activity->'_sync' AS checkpoint",
+      `json_remove(activity,'$._sync') AS "json:activity",activity->'_sync' AS "json:checkpoint"`,
+    );
     const { rows } = await client.query<RecordState>(
       `SELECT id,source_id,execution_id,strava_id,title,activity_id,job_id,job_route,idempotency_key,
-         file_hash,status,attempts,activity - '_sync' AS activity,activity->'_sync' AS checkpoint,
-         EXISTS (SELECT FROM executions e WHERE e.id=r.execution_id AND e.owner_id=$1
-          AND e.status='running' AND e.lease_until>clock_timestamp()) AS running
+         file_hash,status,attempts,${activityColumns},${runningExecution(client)}
        FROM sync_records r WHERE owner_id=$1 AND source_account=$2 AND destination_account=$3
-         AND strava_id=$4 FOR UPDATE`,
+         AND strava_id=$4 ${lock(client)}`,
       key,
     );
     const row = rows[0];
@@ -146,7 +150,7 @@ async function save(ctx: RunContext, row: RecordState, status: string, db: Db = 
 
 async function stagedFile(ctx: RunContext, row: RecordState) {
   const { rows } = await ctx.app.db.query<StagedFile>(
-    `SELECT filename,bytes,activity,created_at::text AS version FROM activity_files
+    `SELECT filename,bytes,activity,CAST(created_at AS text) AS version FROM activity_files
      WHERE owner_id=$1 AND source_id=$2 AND strava_id=$3 AND expires_at>now()`,
     [ctx.run.ownerId, row.source_id, row.strava_id],
   );
@@ -160,7 +164,7 @@ async function finish(ctx: RunContext, row: RecordState, item: Candidate, scope:
   await transaction(ctx.app.db, async (client) => {
     await save(ctx, { ...row }, "completed", client);
     // A completed record and its receipt must become visible together, even on worker loss.
-    await client.query("INSERT INTO checkpoints (execution_id,key,value) VALUES ($1,$2,$3::jsonb)", [
+    await client.query("INSERT INTO checkpoints (execution_id,key,value) VALUES ($1,$2,$3)", [
       ctx.run.id,
       outcomeKey(ctx, item.stravaId),
       result,
@@ -169,12 +173,12 @@ async function finish(ctx: RunContext, row: RecordState, item: Candidate, scope:
     if (!row.checkpoint) return;
     const { version, archiveDays } = row.checkpoint;
     const args = [ctx.run.ownerId, row.source_id, row.strava_id, version];
-    const where = "owner_id=$1 AND source_id=$2 AND strava_id=$3 AND created_at=$4::timestamptz";
+    const where = "owner_id=$1 AND source_id=$2 AND strava_id=$3 AND created_at=$4";
     if (archiveDays > 0) {
-      await client.query(`UPDATE activity_files SET expires_at=now()+$5*interval '1 day' WHERE ${where}`, [
-        ...args,
-        archiveDays,
-      ]);
+      await client.query(
+        `UPDATE activity_files SET expires_at=${artifactExpiry(client, "$5")} WHERE ${where}`,
+        [...args, archiveDays],
+      );
     } else {
       await client.query(`DELETE FROM activity_files WHERE ${where}`, args);
     }

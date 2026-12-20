@@ -1,5 +1,40 @@
 import { create, expect, identity, test } from "./fixture.js";
 
+test.describe("operator-managed Azure", () => {
+  test.use({ managedAzure: true });
+  test("the private provider is read-only and chat opts in to its granted Web IQ tool", async ({
+    portal,
+    page,
+  }) => {
+    const session = await page.request.get(`${portal}/api/session`, { headers: identity });
+    const { azureDefault } = await session.json();
+    await page.goto(`${portal}/providers?id=${azureDefault.providerId}`);
+    const details = page.getByRole("dialog", { name: "Azure OpenAI (managed)" });
+    await expect(details.getByText("Environment · Read-only")).toBeVisible();
+    await expect(details.getByRole("button", { name: /edit|disconnect|delete/i })).toHaveCount(0);
+    const id = await create(page, portal, "agents", {
+      name: "Weather",
+      instructions: "Research the forecast.",
+      tools: [{ name: "search.azure", connectionId: azureDefault.providerId, mode: "ask" }],
+    });
+    await page.goto(`${portal}/chat?agentId=${id}`);
+    const toggle = page.getByRole("switch", { name: "Web search" });
+    await expect(toggle).not.toBeChecked();
+    await toggle.check();
+    await expect(page.getByText(/may send queries to Azure Web IQ/)).toBeVisible();
+    const sent = page.waitForRequest(
+      (request) => request.method() === "POST" && request.url() === `${portal}/api/chat`,
+    );
+    await page.getByRole("textbox", { name: "Prompt" }).fill("Forecast");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    expect((await sent).postDataJSON()).toMatchObject({ agentId: id, webSearch: "azure" });
+    await expect(page.getByRole("article", { name: "Weather" })).toContainText("Browser response");
+    await expect(toggle).toBeChecked();
+    await page.getByRole("button", { name: "New chat" }).click();
+    await expect(toggle).not.toBeChecked();
+  });
+});
+
 test("an agent streams Markdown and retrieves its saved conversation after reload", async ({
   portal,
   page,
@@ -201,6 +236,10 @@ test("desktop navigation, keyboard search and persisted theme and time zone", as
   await search.fill("settings");
   await search.press("Enter");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign out" })).toHaveAttribute(
+    "href",
+    `${new URL(portal).origin}/outpost.goauthentik.io/sign_out`,
+  );
   await page.getByLabel("Theme", { exact: true }).selectOption("dark");
   await page.getByLabel("Time zone", { exact: true }).fill("UTC");
   await page.getByRole("button", { name: "Save settings" }).click();

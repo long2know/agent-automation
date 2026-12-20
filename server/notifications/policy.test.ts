@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { PoolClient } from "pg";
 import {
   automationSchema,
   type Execution,
   type NotificationPolicy,
   settingsSchema,
 } from "../../shared/index.js";
-import type { App } from "../core.js";
+import type { App, DbClient } from "../core.js";
+import { pool } from "../db.js";
+import { migrate } from "../migrate.js";
 import { notifications } from "./index.js";
 import { quietUntil } from "./outbox.js";
 import { completion } from "./policy.js";
@@ -49,7 +50,7 @@ function client(...responses: unknown[][]) {
     release() {
       assert.fail("The caller owns the transaction");
     },
-  } as unknown as PoolClient;
+  } as unknown as DbClient;
   return { db, calls };
 }
 
@@ -203,6 +204,42 @@ test("state changes require a baseline, and repeated authorization alerts rearm 
     undefined,
   );
   assert.ok(await completion(client([], [{ ...denied, authorization: false }]).db, denied, spec, origin));
+});
+
+test("SQLite suppresses repeated failures only for authorization evidence in the prior run", async (t) => {
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  assert.equal(db.dialect, "sqlite");
+  await migrate(db);
+  const failed = { ...run, status: "failed" as const, error: "Permission denied" };
+  await db.query("INSERT INTO users (id,uid,name) VALUES ($1,'owner','Owner')", [run.ownerId]);
+  await db.query("INSERT INTO automations (id,owner_id,spec) VALUES ($1,$2,$3)", [
+    run.automationId,
+    run.ownerId,
+    spec,
+  ]);
+  const prior = await db.query<{ id: string }>(
+    `INSERT INTO executions (owner_id,automation_id,spec,source,status,error)
+     VALUES ($1,$2,$3,'manual','failed',$4) RETURNING id`,
+    [run.ownerId, run.automationId, spec, failed.error],
+  );
+  const id = prior.rows[0].id;
+  await db.query(
+    `INSERT INTO tool_invocations (execution_id,key,name,input,status,output)
+     VALUES ($1,'sync','fitness.syncActivities','{}','partial',$2)`,
+    [id, { activities: [null, "other", { status: "needs_authorization", stravaId: "17" }] }],
+  );
+  assert.equal(await completion(db, failed, spec, origin), undefined);
+  await db.query("UPDATE tool_invocations SET output=$2 WHERE execution_id=$1", [
+    id,
+    { activities: ["needs_authorization", { status: "failed" }] },
+  ]);
+  assert.ok(await completion(db, failed, spec, origin));
+  await db.query(
+    "INSERT INTO execution_events (execution_id,type,message,data) VALUES ($1,'failed','Denied',$2)",
+    [id, { code: "authorization_required" }],
+  );
+  assert.equal(await completion(db, failed, spec, origin), undefined);
 });
 
 test("summary templates expose selected fields, never agent-selected destinations or raw results", async () => {

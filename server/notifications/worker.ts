@@ -1,10 +1,12 @@
 import { type Notification, settingsSchema } from "../../shared/index.js";
 import type { App, Notifications } from "../core.js";
+import { lock, sql, transaction } from "../db.js";
 import { AppError } from "../errors.js";
-import { quietUntil } from "./outbox.js";
+import { type DeliveryEvent, quietUntil, recordDelivery } from "./outbox.js";
 import { type PendingDelivery, webhook } from "./webhook.js";
 
 const MAX_ATTEMPTS = 5;
+const LEASE_MS = 90_000;
 const RETRY_WINDOW_SECONDS = 7 * 86400;
 
 interface Claim extends PendingDelivery, Pick<Notification, "executionId" | "attempts"> {
@@ -64,21 +66,18 @@ async function attempt(app: App, claim: Claim, signal: AbortSignal): Promise<Out
 async function processClaim(app: App, claim: Claim, signal: AbortSignal) {
   const { status, error, available, deferred } = await attempt(app, claim, signal);
   const attempts = Math.min(MAX_ATTEMPTS, claim.attempts - (deferred ? 1 : 0));
-  await app.db.query(
-    `WITH applied AS (
-       UPDATE notifications SET status=$4,error=$5,available_at=coalesce($6::timestamptz,now()),attempts=$7
-       WHERE owner_id=$1 AND id=$2 AND status='pending' AND attempts=$3 AND available_at=$9::timestamptz
-       RETURNING id,execution_id,status,attempts
-     )
-     INSERT INTO execution_events (execution_id,type,message,data)
-     SELECT execution_id,'notification',
-       CASE status WHEN 'sent' THEN 'Notification delivered' WHEN 'failed' THEN 'Notification failed'
-         ELSE 'Notification retry scheduled' END,
-       jsonb_build_object('notificationId',id,'status',status,'attempts',attempts)
-     FROM applied WHERE execution_id IS NOT NULL AND NOT $8::boolean`,
-    [claim.ownerId, claim.id, claim.attempts, status, error, available, attempts, !!deferred, claim.lease],
-  );
-  if (error) {
+  const applied = await transaction(app.db, async (client) => {
+    const { rows } = await client.query<DeliveryEvent>(
+      `UPDATE notifications SET status=$4,error=$5,available_at=coalesce($6,now()),attempts=$7
+       WHERE owner_id=$1 AND id=$2 AND status='pending' AND attempts=$3 AND available_at=$8
+       RETURNING id,execution_id AS "executionId",status`,
+      [claim.ownerId, claim.id, claim.attempts, status, error, available, attempts, claim.lease],
+    );
+    if (!rows[0]) return false;
+    if (!deferred) await recordDelivery(client, rows[0], attempts);
+    return true;
+  });
+  if (applied && error) {
     app.log.warn(
       { notificationId: claim.id, executionId: claim.executionId, status, attempts },
       "Notification delivery did not complete",
@@ -90,18 +89,22 @@ export const deliver: Notifications["deliver"] = async (app, signal) => {
   if (signal.aborted) return;
   // Commit the lease before doing external I/O. A crashed worker consumes one attempt; a late
   // response cannot overwrite a newer claim. Retries carry the same provider idempotency key.
-  const { rows } = await app.db.query<Claim>(
-    `WITH due AS (
+  const { db } = app;
+  const { rows } = await db.query<Claim>(
+    `WITH due AS MATERIALIZED (
        SELECT n.owner_id,n.id,u.enabled,u.settings FROM notifications n JOIN users u ON u.id=n.owner_id
        WHERE n.status='pending' AND n.available_at<=now()
-       ORDER BY n.available_at,n.id LIMIT $1 FOR UPDATE OF n SKIP LOCKED
+       ORDER BY n.available_at,n.id LIMIT $1 ${lock(db, "FOR UPDATE OF n SKIP LOCKED")}
      )
-     UPDATE notifications n SET available_at=now()+interval '90 seconds',attempts=n.attempts+1
-     FROM due WHERE n.id=due.id AND n.owner_id=due.owner_id
-     RETURNING n.id,n.owner_id AS "ownerId",n.execution_id AS "executionId",
-       n.channel_id AS "channelId",n.channel_revision AS "channelRevision",
-       n.message,n.attempts,n.available_at::text AS lease,due.enabled,due.settings`,
-    [app.config.workerConcurrency],
+     UPDATE notifications SET attempts=attempts+1,
+       available_at=${sql(db, "now()+$2*interval '1 millisecond'", "time_add(now(),$2)")}
+     WHERE (owner_id,id) IN (SELECT owner_id,id FROM due)
+     RETURNING id,owner_id AS "ownerId",execution_id AS "executionId",
+       channel_id AS "channelId",channel_revision AS "channelRevision",
+       message,attempts,CAST(available_at AS text) AS lease,
+       (SELECT enabled FROM due WHERE due.id=notifications.id) AS ${sql(db, "enabled", '"bool:enabled"')},
+       (SELECT settings FROM due WHERE due.id=notifications.id) AS ${sql(db, "settings", '"json:settings"')}`,
+    [app.config.workerConcurrency, LEASE_MS],
   );
   await Promise.all(rows.map((row) => processClaim(app, row, signal)));
 };

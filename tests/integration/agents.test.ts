@@ -65,7 +65,7 @@ test("retention preserves an active job session until a pending action finishes"
   const run = await alice.run(job.id);
   await runNext(app);
   assert.equal((await alice.execution(run.id)).status, "approval");
-  await app.db.query("UPDATE conversations SET updated_at=now()-interval '2 days'");
+  await app.db.query("UPDATE conversations SET updated_at=$1", [new Date(Date.now() - 2 * 86400000)]);
   const sessions = async () => (await alice.get<Page<Conversation>>("/conversations")).total;
   await cleanup(app);
   assert.equal(await sessions(), 1);

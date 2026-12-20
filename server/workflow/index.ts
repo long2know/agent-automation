@@ -128,7 +128,7 @@ async function executeStep(
   } catch (error) {
     return failed(ctx, input, error);
   }
-  // Use the persisted JSONB representation so rendered prompts are identical on resume.
+  // Use the persisted JSON representation so rendered prompts are identical on resume.
   const saved = await saveStep(ctx, input, "succeeded", output);
   await event(ctx, input, saved.status);
   return saved.output;

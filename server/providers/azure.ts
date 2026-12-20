@@ -4,8 +4,17 @@ import type {
   ChatCompletionCreateParamsStreaming,
   ChatCompletionMessageParam,
 } from "openai/resources/chat/completions";
+import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses";
 import { z } from "zod";
-import { azureModelSchema, fields, type ModelInfo, type Usage } from "../../shared/index.js";
+import {
+  type AzureApiMode,
+  azureApiMode,
+  azureModelSchema,
+  fields,
+  type ModelInfo,
+  type Usage,
+  type WebSearchResult,
+} from "../../shared/index.js";
 import type {
   App,
   ModelCall,
@@ -16,6 +25,8 @@ import type {
 } from "../core.js";
 import { AppError, authorization, invalid, unsupported } from "../errors.js";
 import { endpoint, request } from "../network.js";
+import { assertSafeData } from "../tools/validation.js";
+import { type AzureStream, readResponses, readSearch, responsesBody, searchBody } from "./azure-responses.js";
 import {
   badResponse,
   bounded,
@@ -25,17 +36,28 @@ import {
   reportedFailure,
   selectModel,
   wireName,
+  withDeadline,
 } from "./common.js";
 
+export function usesResponses(mode: AzureApiMode | undefined, model: string): boolean {
+  // Unset is the original Chat Completions contract, not an opt-in to automatic routing.
+  return mode === "responses" || (mode === "auto" && /^gpt-(?:6|5\.6)(?:$|[.-])/i.test(model));
+}
+
 function azure(app: App, connection: ResolvedConnection) {
+  if (connection.kind !== "azure") throw invalid("Choose an Azure connection");
   const { config } = connection;
-  const url = endpoint(app.config, config.endpoint ?? "");
+  if (!azureApiMode.optional().safeParse(config.apiMode).success)
+    throw invalid("Choose a valid Azure API mode");
+  // An operator-managed Azure resource is not an outbound grant for arbitrary user connections.
+  const origins = connection.managed
+    ? { allowedOrigins: app.config.azure ? [app.config.azure.config.endpoint] : [] }
+    : app.config;
+  const url = endpoint(origins, config.endpoint ?? "");
   const version = config.apiVersion ?? "v1";
   const dated = /^\d{4}-\d{2}-\d{2}(-preview)?$/.test(version);
   if (!dated && version !== "v1" && version !== "preview")
     throw invalid("Choose v1, preview or a dated Azure API version");
-  if (url.pathname !== "/" && (dated || !/^\/openai\/v1\/?$/.test(url.pathname)))
-    throw invalid("Use the Azure resource origin, not a deployment URL");
   const parsed = z.array(azureModelSchema).min(1).max(100).safeParse(config.deployments);
   if (
     !parsed.success ||
@@ -43,9 +65,23 @@ function azure(app: App, connection: ResolvedConnection) {
     new Set(parsed.data.map(({ id }) => id)).size !== parsed.data.length
   )
     throw invalid("Configure distinct Azure deployment names");
+  for (const id of [config.defaultModel, config.memoryModel]) {
+    if (id !== undefined && !parsed.data.some((model) => model.id === id))
+      throw invalid("Choose a configured Azure deployment");
+  }
+  const deployments = parsed.data;
+  const responsesOnly = deployments.every(({ id }) => usesResponses(config.apiMode, id));
+  if (url.pathname !== "/" && ((dated && !responsesOnly) || !/^\/openai\/v1\/?$/.test(url.pathname)))
+    throw invalid("Use the Azure resource origin, not a deployment URL");
+  if (config.apiMode === "chat-only") {
+    for (const deployment of deployments) deployment.tools = false;
+  }
   return {
-    deployments: parsed.data,
+    deployments,
     target(deployment?: string) {
+      // Dated versions apply to Chat Completions only, even on mixed-mode resources.
+      if (deployment ? usesResponses(config.apiMode, deployment) : responsesOnly)
+        return new URL(deployment ? "/openai/v1/responses" : "/openai/v1/models", url);
       const base = dated ? "/openai" : "/openai/v1";
       const path = dated && deployment ? `/deployments/${encodeURIComponent(deployment)}` : "";
       const target = new URL(base + path + (deployment ? "/chat/completions" : "/models"), url);
@@ -179,15 +215,14 @@ function toolCalls(parts: Map<number, Fragment>, names: Map<string, string>): Mo
 }
 
 function usage(
-  request: ModelRequest,
+  connection: ResolvedConnection,
   model: ModelInfo,
   response: Response,
   started: number,
-  calls: ModelCall[],
-  counts: z.infer<typeof chunk>["usage"],
+  toolCalls: number,
+  counts: AzureStream["counts"],
 ): Usage {
-  const inputTokens = counts?.prompt_tokens;
-  const outputTokens = counts?.completion_tokens;
+  const { inputTokens, outputTokens, cachedTokens } = counts ?? {};
   const limits: Record<string, number> = {};
   for (const key of ["remaining-tokens", "remaining-requests", "limit-tokens", "limit-requests"]) {
     const value = response.headers.get(`x-ratelimit-${key}`);
@@ -202,33 +237,70 @@ function usage(
       ? (inputTokens * inputCostPerMillion + outputTokens * outputCostPerMillion) / 1_000_000
       : undefined;
   return {
-    providerId: request.connection.id,
+    providerId: connection.id,
     model: model.id,
     inputTokens,
     outputTokens,
-    cachedTokens: counts?.prompt_tokens_details?.cached_tokens,
+    cachedTokens,
     cost,
-    toolCalls: calls.length,
+    toolCalls,
     limits: Object.keys(limits).length ? limits : undefined,
     durationMs: Math.round(performance.now() - started),
   };
 }
 
-export async function azureGenerate(app: App, input: ModelRequest): Promise<ModelResponse> {
+type Answer = Pick<ModelResponse, "text" | "calls"> | { output: WebSearchResult };
+
+async function stream<T extends Answer>(
+  target: URL,
+  { connection, signal }: Pick<ModelRequest, "connection" | "signal">,
+  model: ModelInfo,
+  maxTokens: number,
+  body: ChatCompletionCreateParamsStreaming | ResponseCreateParamsStreaming,
+  read: (stream: AzureStream) => Promise<T>,
+): Promise<T & { usage: Usage }> {
   const started = performance.now();
-  const { connection, signal } = input;
-  const { target, deployments } = azure(app, connection);
-  const model = selectModel(deployments, input);
-  const maxTokens = Math.min(input.maxTokens, model.maxTokens ?? input.maxTokens);
-  const names = new Map(input.tools.map(({ name }) => [wireName(name), name]));
-  if (
-    names.size !== input.tools.length ||
-    names.size > 128 ||
-    input.tools.some((tool) => tool.agentAllowed === false)
-  )
-    throw invalid("Offer at most 128 distinct agent tools");
-  const body: ChatCompletionCreateParamsStreaming = {
-    model: model.id,
+  const response = await request(target, {
+    method: "POST",
+    headers: {
+      ...(await headers(connection, signal)),
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  await checkStatus(response);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const source: AzureStream = {
+    events: _iterSSEMessages(bounded(response, 32 * 1024 * 1024), controller),
+    signal,
+  };
+  const meter = (calls: number) => usage(connection, model, response, started, calls, source.counts);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    const answer = await read(source);
+    signal.throwIfAborted();
+    if (source.counts?.outputTokens !== undefined && source.counts.outputTokens > maxTokens)
+      throw unsupported("Azure exceeded the requested output budget");
+    // The runtime already accounts for the search tool that initiated a hosted request.
+    return { ...answer, usage: meter("calls" in answer ? answer.calls.length : 0) };
+  } catch (error) {
+    if (source.counts) throw reportedFailure(signal.aborted ? signal.reason : error, meter(0));
+    signal.throwIfAborted();
+    if (error instanceof AppError) throw error;
+    throw badResponse();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    controller.abort();
+  }
+}
+
+function chatBody(input: ModelRequest, maxTokens: number): ChatCompletionCreateParamsStreaming {
+  return {
+    model: input.model,
     messages: input.messages.map(message),
     stream: true,
     stream_options: { include_usage: true },
@@ -248,30 +320,18 @@ export async function azureGenerate(app: App, input: ModelRequest): Promise<Mode
         }
       : undefined,
   };
-  const response = await request(target(model.id), {
-    method: "POST",
-    headers: {
-      ...(await headers(connection, signal)),
-      "content-type": "application/json",
-      accept: "text/event-stream",
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
-  await checkStatus(response);
+}
 
+async function readChat(stream: AzureStream, input: ModelRequest) {
+  const { signal } = stream;
   const parts = new Map<number, Fragment>();
   let text = "";
   let finish: string | undefined;
   let counts: z.infer<typeof chunk>["usage"];
   let rejection: AppError | undefined;
   let done = false;
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  signal.addEventListener("abort", cancel, { once: true });
   try {
-    signal.throwIfAborted();
-    for await (const event of _iterSSEMessages(bounded(response, 32 * 1024 * 1024), controller)) {
+    for await (const event of stream.events) {
       signal.throwIfAborted();
       if (event.data === "[DONE]") {
         done = true;
@@ -281,7 +341,14 @@ export async function azureGenerate(app: App, input: ModelRequest): Promise<Mode
       const raw: unknown = JSON.parse(event.data);
       const parsed = chunk.safeParse(raw);
       const reported = parsed.success ? parsed.data.usage : accounting.safeParse(raw).data?.usage;
-      if (reported) counts = { ...counts, ...reported };
+      if (reported) {
+        counts = { ...counts, ...reported };
+        stream.counts = {
+          inputTokens: counts.prompt_tokens,
+          outputTokens: counts.completion_tokens,
+          cachedTokens: counts.prompt_tokens_details?.cached_tokens,
+        };
+      }
       if (!parsed.success || event.event === "error") throw badResponse();
       const choice = parsed.data.choices[0];
       if (!choice || rejection) continue;
@@ -312,19 +379,65 @@ export async function azureGenerate(app: App, input: ModelRequest): Promise<Mode
     if (rejection) throw rejection;
     if (!done || finish !== (parts.size ? "tool_calls" : "stop") || (!parts.size && !text.trim()))
       throw badResponse();
-    if (counts?.completion_tokens !== undefined && counts.completion_tokens > maxTokens)
-      throw unsupported("Azure exceeded the requested output budget");
+    return { text, parts };
+  } catch (error) {
+    throw rejection ?? error;
+  }
+}
+
+export async function azureGenerate(app: App, input: ModelRequest): Promise<ModelResponse> {
+  const { target, deployments } = azure(app, input.connection);
+  const model = selectModel(deployments, input);
+  const maxTokens = Math.min(input.maxTokens, model.maxTokens ?? input.maxTokens);
+  const names = new Map(input.tools.map(({ name }) => [wireName(name), name]));
+  if (
+    names.size !== input.tools.length ||
+    names.size > 128 ||
+    input.tools.some((tool) => tool.agentAllowed === false)
+  )
+    throw invalid("Offer at most 128 distinct agent tools");
+  if (
+    !model.tools &&
+    input.messages.some((m) => m.role === "tool" || (m.role === "assistant" && m.calls?.length))
+  )
+    throw unsupported("The selected deployment does not support tool history");
+  const responses = usesResponses(input.connection.config.apiMode, model.id);
+  const body = responses ? responsesBody(input, maxTokens) : chatBody(input, maxTokens);
+  return stream(target(model.id), input, model, maxTokens, body, async (source) => {
+    const { text, parts } = responses ? await readResponses(source, input) : await readChat(source, input);
     const calls = toolCalls(parts, names);
     if (input.outputSchema && !calls.length) JSON.parse(text);
-    return { text, calls, usage: usage(input, model, response, started, calls, counts) };
-  } catch (error) {
-    if (counts) throw reportedFailure(rejection ?? error, usage(input, model, response, started, [], counts));
-    signal.throwIfAborted();
-    if (rejection) throw rejection;
-    if (error instanceof AppError) throw error;
-    throw badResponse();
-  } finally {
-    signal.removeEventListener("abort", cancel);
-    controller.abort();
-  }
+    return { text, calls };
+  });
+}
+
+export async function azureWebSearch(
+  app: App,
+  connection: ResolvedConnection,
+  model: string,
+  query: string,
+  maxTokens: number,
+  signal: AbortSignal,
+): Promise<{ output: WebSearchResult; usage: Usage }> {
+  const { target, deployments } = azure(app, connection);
+  const deployment = deployments.find(({ id }) => id === model);
+  if (!deployment?.tools || !usesResponses(connection.config.apiMode, model))
+    throw unsupported("Azure web search requires a configured Responses deployment with tools enabled");
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 1) throw invalid("Invalid token budget");
+  const limit = Math.min(maxTokens, deployment.maxTokens ?? maxTokens);
+  if (!query.trim() || query.length > 300 || /[\p{Cc}\u2028\u2029]/u.test(query))
+    throw invalid("Web search needs a short, single-line query");
+  const term = query.trim();
+  const secrets = Object.values(connection.credentials);
+  assertSafeData(term, secrets);
+  return withDeadline(signal, 180_000, (deadline) =>
+    stream(
+      target(model),
+      { connection, signal: deadline },
+      deployment,
+      limit,
+      searchBody(model, term, limit),
+      async (source) => ({ output: await readSearch(source, term, secrets) }),
+    ),
+  );
 }

@@ -1,6 +1,6 @@
 import { type ExecutionStatus, platformSchema } from "../../shared/index.js";
-import type { App, RunContext, Scheduler } from "../core.js";
-import { transaction } from "../db.js";
+import type { App, Queryable, RunContext, Scheduler } from "../core.js";
+import { lock, sql, transaction } from "../db.js";
 import { AppError, Suspension } from "../errors.js";
 import { approve } from "../workflow/index.js";
 import { whileLeased } from "../workflow/progress.js";
@@ -18,34 +18,48 @@ const eligible = `
     (e.status IN ('queued','waiting','approval') AND e.available_at<=statement_timestamp())
     OR (e.status='running' AND e.lease_until<=statement_timestamp())
     OR (e.status='approval' AND NOT EXISTS (
-      SELECT FROM approvals WHERE owner_id=e.owner_id AND execution_id=e.id
+      SELECT 1 FROM approvals WHERE owner_id=e.owner_id AND execution_id=e.id
         AND status='pending' AND expires_at>statement_timestamp()))
   ) AND (e.cancel_requested OR (u.enabled AND (
     SELECT count(*) FROM executions r WHERE r.owner_id=e.owner_id
       AND r.status='running' AND r.lease_until>statement_timestamp()
-  ) < coalesce((p.settings->>'concurrency')::int,${DEFAULT_CONCURRENCY})))`;
+  ) < coalesce(CAST(p.settings->>'concurrency' AS int),${DEFAULT_CONCURRENCY})))`;
 const priority = "ORDER BY e.priority DESC,e.available_at,e.created_at,e.id LIMIT 1";
+
+function leaseUntil(db: Queryable, duration: string) {
+  return sql(
+    db,
+    `statement_timestamp()+${duration}*interval '1 millisecond'`,
+    `time_add(statement_timestamp(),${duration})`,
+  );
+}
 
 async function claim(app: App, workerId: string) {
   return transaction(app.db, async (client) => {
     // Serialize admission per owner. Re-evaluate capacity in a fresh READ COMMITTED
     // statement after taking the lock, so simultaneous workers cannot overbook it.
     const owner = await client.query<{ id: string }>(
-      `SELECT u.id ${eligible} ${priority} FOR NO KEY UPDATE OF u`,
+      `SELECT u.id ${eligible} ${priority} ${lock(client, "FOR NO KEY UPDATE OF u")}`,
     );
     if (!owner.rowCount) return;
+    const interrupted = sql(
+      client,
+      "greatest(0,extract(epoch FROM e.lease_until-e.updated_at)*1000)::int",
+      "greatest(0,elapsed_ms(e.lease_until,e.updated_at))",
+    );
+    // SQLite RETURNING cannot see FROM aliases. Materialize the prior state before replacing the lease.
+    const returning = sql(client, "e.*,ready.status AS prior", "*,(SELECT status FROM ready) AS prior");
     const { rows } = await client.query<Claim>(
-      `WITH ready AS (
-         SELECT e.id,e.status ${eligible} AND e.owner_id=$1 ${priority} FOR UPDATE OF e SKIP LOCKED
+      `WITH ready AS MATERIALIZED (
+         SELECT e.id,e.status ${eligible} AND e.owner_id=$1 ${priority} ${lock(client, "FOR UPDATE OF e SKIP LOCKED")}
        )
-       UPDATE executions e SET status='running',lease_token=gen_random_uuid(),worker_id=$2,
-         lease_until=statement_timestamp()+$3*interval '1 millisecond',
+       UPDATE executions AS e SET status='running',lease_token=gen_random_uuid(),worker_id=$2,
+         lease_until=${leaseUntil(client, "$3")},
          started_at=coalesce(e.started_at,statement_timestamp()),updated_at=statement_timestamp(),
          attempt=CASE WHEN ready.status='queued' THEN e.attempt+1 ELSE greatest(e.attempt,1) END,
-         elapsed_ms=e.elapsed_ms+CASE WHEN ready.status='running'
-           THEN greatest(0,extract(epoch FROM e.lease_until-e.updated_at)*1000)::int ELSE 0 END,
+         elapsed_ms=e.elapsed_ms+CASE WHEN ready.status='running' THEN ${interrupted} ELSE 0 END,
          error=NULL
-       FROM ready WHERE e.owner_id=$1 AND e.id=ready.id RETURNING e.*,ready.status AS prior`,
+       FROM ready WHERE e.owner_id=$1 AND e.id=ready.id RETURNING ${returning}`,
       [owner.rows[0].id, workerId, LEASE_MS],
     );
     const run = rows[0];
@@ -79,7 +93,7 @@ function context(app: App, row: Claim, signal: AbortSignal): RunContext {
     save: (key, value) =>
       whileLeased(ctx, async (client) => {
         await client.query(
-          `INSERT INTO checkpoints (execution_id,key,value) VALUES ($1,$2,$3::jsonb)
+          `INSERT INTO checkpoints (execution_id,key,value) VALUES ($1,$2,$3)
            ON CONFLICT (execution_id,key) DO UPDATE SET value=excluded.value`,
           [row.id, key, JSON.stringify(value ?? null)],
         );
@@ -122,7 +136,7 @@ export const runNext: Scheduler["runNext"] = async (app, workerId, shutdown) => 
     try {
       const { rows } = await app.db.query<{ cancel_requested: boolean }>(
         `UPDATE executions SET elapsed_ms=$4,updated_at=statement_timestamp(),
-           lease_until=statement_timestamp()+$5*interval '1 millisecond'
+           lease_until=${leaseUntil(app.db, "$5")}
          WHERE ${leased} RETURNING cancel_requested`,
         [...args, elapsed(), LEASE_MS],
       );
@@ -170,7 +184,7 @@ export const runNext: Scheduler["runNext"] = async (app, workerId, shutdown) => 
   const duration = elapsed();
   await transaction(app.db, async (client) => {
     const { rows } = await client.query<ExecutionRow>(
-      `SELECT * FROM executions WHERE ${leased} FOR UPDATE`,
+      `SELECT * FROM executions WHERE ${leased} ${lock(client)}`,
       args,
     );
     if (!rows[0]) return;

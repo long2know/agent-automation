@@ -24,6 +24,46 @@ test("readiness fails closed on missing or invalid platform settings without dis
   assert.equal((await api.inject("/health")).statusCode, 200);
 });
 
+test("a mounted API requires the configured Authentik peer and proxy secret and keeps writes origin-bound", async (t) => {
+  const key = randomBytes(32).toString("base64");
+  const { api } = await setup(t, undefined, {
+    BASE_URL: "/apps/jobs/",
+    REQUIRE_PROXY_SECRET: "true",
+    PROXY_SECRET: key,
+  });
+  const url = "/apps/jobs/api/session";
+  const trusted = { ...headers("alice"), "x-agent-automation-proxy-secret": key };
+  const peer = { remoteAddress: "127.0.0.1", headers: trusted };
+  assert.equal((await api.inject({ ...peer, url: "/api/session" })).statusCode, 404);
+  assert.equal((await api.inject({ ...peer, url, remoteAddress: "192.0.2.100" })).statusCode, 403);
+  assert.equal((await api.inject({ ...peer, url, headers: headers("alice") })).statusCode, 403);
+  assert.equal(
+    (
+      await api.inject({
+        ...peer,
+        url,
+        headers: { ...trusted, "x-agent-automation-proxy-secret": "x".repeat(key.length) },
+      })
+    ).statusCode,
+    403,
+  );
+  const response = await api.inject({ ...peer, url });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.includes(key), false);
+  const update = {
+    ...peer,
+    url: "/apps/jobs/api/settings",
+    method: "PUT" as const,
+    payload: { timezone: "UTC" },
+  };
+  assert.equal(
+    (await api.inject({ ...update, headers: { ...trusted, origin: `${trusted.origin}/apps/jobs` } }))
+      .statusCode,
+    403,
+  );
+  assert.equal((await api.inject(update)).statusCode, 200);
+});
+
 test("Authentik identity follows the trusted UID, not the display name or a previous group", async (t) => {
   const { api, app, alice, bob, admin } = await setup(t);
   const session = { url: "/api/session", remoteAddress: "127.0.0.1" };

@@ -4,6 +4,7 @@ import {
   connectionConfig,
   type Effect,
   id,
+  isModelStep,
   name,
   syncSchema,
   type ToolDefinition,
@@ -113,12 +114,16 @@ function syncTool(
   };
 }
 
+function requireNoAiSteps(ctx: RunContext) {
+  if (ctx.run.spec.steps.some(isModelStep)) {
+    throw unsupported("Use Strava exports, not OAuth or direct Endurain tools, with agents or Azure Web IQ");
+  }
+}
+
 function sourceAccess(ctx: RunContext, source: ResolvedConnection) {
   if (source.ownerId !== ctx.run.ownerId) throw forbidden();
   checkSource(ctx.app, source);
-  if (source.config.auth !== "export" && ctx.run.spec.steps.some((step) => step.kind === "agent")) {
-    throw unsupported("Use your own exports, not Strava API data, in workflows with AI agents");
-  }
+  if (source.config.auth !== "export") requireNoAiSteps(ctx);
 }
 
 const stravaConnector: NativeConnector = {
@@ -274,9 +279,7 @@ const endurainConnector: NativeConnector = {
   test: (app, target, signal) => endurain(app, target, signal).test(),
   async execute(ctx, call, target) {
     if (!target) throw invalid("Select an Endurain destination");
-    if (ctx.run.spec.steps.some((step) => step.kind === "agent")) {
-      throw unsupported("Use the export-based fitness tools in workflows with agents");
-    }
+    requireNoAiSteps(ctx);
     const client = endurain(ctx.app, target, ctx.signal);
     switch (call.name) {
       case "endurain.listActivities": {

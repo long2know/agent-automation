@@ -14,12 +14,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Agent, ChatResponse, Conversation, Message } from "../../../shared/index.js";
 import { api } from "../../api";
-import { useAction, useExecutionDetail } from "../../hooks";
+import { useAction, useExecutionDetail, useSession } from "../../hooks";
 import { EmptyState, Loading, Panel, QueryState, useUiStyles } from "../../ui";
+import { AzureCreditIndicator } from "../connections/AzureCredit";
 import { Activity } from "./Activity";
 import { Composer, ModelOptions, type Overrides } from "./Composer";
 import { Older, useHistory } from "./history";
 import { MessageCard } from "./Message";
+import { type ChatSearchState, SearchOptions, useChatSearch } from "./SearchOptions";
+import { searchLabels } from "./search";
 
 const useStyles = makeStyles({
   pane: { minHeight: 0, overflowY: "auto" },
@@ -66,13 +69,17 @@ const useStyles = makeStyles({
   bot: { fontSize: tokens.fontSizeHero900, color: tokens.colorBrandForeground1 },
 });
 
+// Only the first send, which changes the route from /chat to /chat/:id, carries
+// the opt-in across a remount. A new or reopened chat starts with search off.
+export type ChatStart = ChatResponse & { search?: ChatSearchState };
+
 type Props = {
   agents: Agent[];
   requestedAgent: string | null;
   conversation?: Conversation;
-  initial?: ChatResponse;
+  initial?: ChatStart;
   announce: (reply?: Message) => void;
-  onStarted: (turn: ChatResponse) => void;
+  onStarted: (turn: ChatStart) => void;
   onDelete: (conversation: Conversation) => void;
 };
 
@@ -87,6 +94,7 @@ export function ChatPane({
 }: Props) {
   const styles = useStyles();
   const ui = useUiStyles();
+  const { user, azureDefault } = useSession();
   const feed = useRef<HTMLElement>(null);
   const follow = useRef(true);
   const transcript = useRef<HTMLDivElement>(null);
@@ -99,6 +107,9 @@ export function ChatPane({
     model: conversation?.model ?? undefined,
     reasoning: conversation?.reasoning ?? undefined,
   };
+  const inherited = agent?.model ?? user.settings.model;
+  const model = overrides.model ?? inherited ?? azureDefault;
+  const search = useChatSearch(agent, model, initial?.search);
   const send = useAction(api.chat, ["conversations", "messages", "executions", "dashboard"]);
   const messages = useHistory(
     ["messages", conversationId],
@@ -191,9 +202,12 @@ export function ChatPane({
         <ModelOptions
           agent={agent}
           value={overrides}
+          inherited={inherited}
           disabled={!agent?.enabled || send.isPending}
           onApply={setSelection}
         />
+        {azureDefault && model?.providerId === azureDefault.providerId && <AzureCreditIndicator compact />}
+        <SearchOptions search={search} disabled={!agent?.enabled || send.isPending} />
         {conversation && (
           <Button
             className={styles.end}
@@ -206,6 +220,12 @@ export function ChatPane({
           />
         )}
       </div>
+      {search.value !== "off" && (
+        <Caption1 className={ui.muted}>
+          This agent may send queries to {searchLabels[search.value]}. Search only for public information.
+          {search.value === "azure" && " Use a tool-enabled Responses deployment on the granted connection."}
+        </Caption1>
+      )}
       {!agent?.enabled && (
         <MessageBar intent="warning">
           <MessageBarBody>
@@ -271,6 +291,7 @@ export function ChatPane({
               agentId: agent.id,
               prompt,
               conversationId,
+              webSearch: search.value,
               model: selection ? (selection.model ?? null) : undefined,
               reasoning: selection ? (selection.reasoning ?? null) : undefined,
             },
@@ -280,7 +301,7 @@ export function ChatPane({
                 setSelection(undefined);
                 follow.current = true;
                 if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-                onStarted(turn);
+                onStarted({ ...turn, search: search.current });
               },
               onError: () => {
                 // Reconcile a stale conversation or an uncertain submission without repeating the write.

@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pageSchema, triggerSchema } from "../../shared/index.js";
-import type { App, Register } from "../core.js";
-import { audit, transaction } from "../db.js";
+import type { App, DbClient, Register } from "../core.js";
+import { audit, like, lock, sql, transaction } from "../db.js";
 import { conflict, notFound } from "../errors.js";
 import { page, params } from "../pages.js";
 import { checkAgents, checkConnections, checkDependency, parseAutomation } from "./references.js";
@@ -14,16 +13,20 @@ import { initialRun, previewSchedule } from "./schedule.js";
 const runInput = z.strictObject({ dryRun: z.boolean().default(false) });
 const listFilter = pageSchema.extend({ scope: z.literal("workflows").optional() });
 
-async function lockAutomation(client: PoolClient, ownerId: string, id: string) {
+// Approvals bind to this revision. Two edits in one SQLite millisecond must differ.
+const revision = (db: DbClient) =>
+  sql(db, "clock_timestamp()", "greatest(clock_timestamp(),time_add(updated_at,1))");
+
+async function lockAutomation(client: DbClient, ownerId: string, id: string) {
   const { rows } = await client.query<AutomationRow>(
-    "SELECT * FROM automations WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+    `SELECT * FROM automations WHERE owner_id=$1 AND id=$2 ${lock(client)}`,
     [ownerId, id],
   );
   if (!rows[0]) throw notFound();
   return rows[0];
 }
 
-async function clearOccurrences(client: PoolClient, previous: AutomationRow) {
+async function clearOccurrences(client: DbClient, previous: AutomationRow) {
   if (previous.spec.trigger.type !== "completion") return;
   // Deferred occurrences belong to the old definition, not a newly edited action or trigger.
   await client.query("DELETE FROM completion_occurrences WHERE owner_id=$1 AND automation_id=$2", [
@@ -38,8 +41,13 @@ async function pause(app: App, ownerId: string, id: string) {
     if (!previous.spec.enabled) return toAutomation(previous);
     // Never require the referenced services to be available just to disable a job.
     // A one-time schedule needs its existing cursor to distinguish pending from consumed.
+    const paused = sql(
+      client,
+      "jsonb_set(spec,'{enabled}','false')",
+      "json_set(spec,'$.enabled',json('false'))",
+    );
     const { rows } = await client.query<AutomationRow>(
-      `UPDATE automations SET spec=jsonb_set(spec,'{enabled}','false'),updated_at=clock_timestamp(),
+      `UPDATE automations SET spec=${paused},updated_at=${revision(client)},
          next_run=CASE WHEN spec->'trigger'->>'type'='once' THEN next_run END
        WHERE owner_id=$1 AND id=$2 RETURNING *`,
       [ownerId, id],
@@ -57,7 +65,8 @@ async function save(app: App, ownerId: string, body: unknown, existingId?: strin
   return transaction(app.db, async (client) => {
     // Serialize graph edits even if two new edges would touch different rows.
     const owner = await client.query<{ now: Date }>(
-      "SELECT now() AS now FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE",
+      `SELECT now() AS ${sql(client, "now", '"date:now"')} FROM users WHERE id=$1 AND enabled
+       ${lock(client, "FOR NO KEY UPDATE")}`,
       [ownerId],
     );
     if (!owner.rowCount) throw notFound();
@@ -68,7 +77,7 @@ async function save(app: App, ownerId: string, body: unknown, existingId?: strin
     await checkAgents(client, ownerId, spec);
     if (previous && !isDeepStrictEqual(previous.spec, spec)) await clearOccurrences(client, previous);
     const statement = existingId
-      ? `UPDATE automations SET spec=$3,after_id=$4,next_run=$5,updated_at=now() WHERE owner_id=$1 AND id=$2`
+      ? `UPDATE automations SET spec=$3,after_id=$4,next_run=$5,updated_at=${revision(client)} WHERE owner_id=$1 AND id=$2`
       : `INSERT INTO automations (owner_id,id,spec,after_id,next_run) VALUES ($1,$2,$3,$4,$5)`;
     const { rows } = await client.query<AutomationRow>(`${statement} RETURNING *`, [
       ownerId,
@@ -88,8 +97,8 @@ export const registerAutomationRoutes: Register = (api, app) => {
     const { q, scope } = listFilter.parse(request.query);
     const result = await page<AutomationRow>(
       app.db,
-      `SELECT * FROM automations WHERE owner_id=$1 AND name ILIKE $2
-       AND (NOT $3 OR spec->>'type'='workflow' OR jsonb_array_length(spec->'steps')>1)
+      `SELECT * FROM automations WHERE owner_id=$1 AND name ${like(app.db)} $2
+       AND (NOT $3 OR spec->>'type'='workflow' OR ${sql(app.db, "jsonb_array_length", "json_array_length")}(spec->'steps')>1)
        ORDER BY updated_at DESC,id`,
       [request.user.id, `%${q}%`, scope === "workflows"],
       request.query,
@@ -118,7 +127,7 @@ export const registerAutomationRoutes: Register = (api, app) => {
     await transaction(app.db, async (client) => {
       const args = [ownerId, id];
       const owned = await client.query(
-        "SELECT 1 FROM automations WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+        `SELECT 1 FROM automations WHERE owner_id=$1 AND id=$2 ${lock(client)}`,
         args,
       );
       if (!owned.rowCount) throw notFound();

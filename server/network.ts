@@ -1,7 +1,7 @@
 import type { Config } from "./core.js";
 import { AppError, forbidden, invalid } from "./errors.js";
 
-export function endpoint(config: Config, value: string): URL {
+export function endpoint(config: Pick<Config, "allowedOrigins">, value: string): URL {
   let url: URL;
   try {
     url = new URL(value);

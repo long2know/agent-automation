@@ -5,17 +5,78 @@ Use a dedicated Linux host with Docker Engine 28+, Compose 2.33.1+ (including
 commands from the repository root. No desktop session or Python service is
 required.
 
-The single Debian/Node 24 image serves the Vite build (`dist/web`) and API,
-runs migrations, and runs the scheduler/worker as separate processes.
-PostgreSQL 18 holds application state, including the queue, checkpoints,
-credentials and uploaded activity files. Only the API publishes a port, on
-IPv4 loopback. The database and migrator use an internal Docker network.
+The Debian/Node 24 image serves the Vite build and API, runs migrations and
+starts the scheduler and worker in the same process. By default all durable
+state, including the queue, checkpoints and uploaded activity files, is in a
+single SQLite database. PostgreSQL can instead use the same container or
+separate API and worker services.
 
 ## First install
 
-1. Start from a reviewed release. Copy `.env.example` to `.env`, edit it as
-   described below and keep it private. Unset conflicting shell variables;
-   they override `.env`. **Do not put secret values in `.env`.**
+1. Place [docker-compose.yml](../docker-compose.yml) and a private `.env` in
+   the same directory. See [.env.example](../.env.example) for all optional
+   integrations. Shell variables override `.env`. Never commit your `.env`,
+   paste rendered Compose output into logs or reuse another app's key.
+2. Create the data directory before Compose mounts it. With the example
+   settings below: `sudo install -d -o 1000 -g 1000 -m 0700 /srv/docker/agent-automation/data`.
+   Change the owner if using `AGENT_AUTOMATION_UID`/`AGENT_AUTOMATION_GID`.
+   Use a local disk with reliable file locks, not NFS or a shared folder.
+3. Set the following values, replacing the last one with the output of
+   `openssl rand -base64 32`. Keep that key across restarts and upgrades.
+
+```dotenv
+DOCKER_DATA=/srv/docker
+AGENT_AUTOMATION_PUBLIC_ORIGIN=https://automation.example.com
+AGENT_AUTOMATION_BASE_URL=/
+AGENT_AUTOMATION_ENCRYPTION_KEY=replace-with-generated-key
+```
+
+The service pulls `ghcr.io/long2know/agent-automation:latest` on start.
+To pin a release set `AGENT_AUTOMATION_PRODUCTION_IMAGE` to the digest
+reference. To use a local build, run `docker build -t agent-automation:local .`
+and set the image to `agent-automation:local` and `AGENT_AUTOMATION_PULL_POLICY=never`.
+
+Configure [the proxy](#authentik-and-nginx) before starting. The mapping
+`${AGENT_AUTOMATION_HOST_PORT:-8931}:3000` publishes on **all host interfaces**.
+Restrict access to the proxy with Docker-aware firewall rules. The default
+peer is the host on the example bridge. If incorporating just the service
+in an existing Compose network, set `AGENT_AUTOMATION_TRUSTED_PROXIES` to
+the immediate proxy's actual IP, not a forwarded address or the whole LAN.
+
+```sh
+chmod 600 .env
+docker compose config --quiet
+docker compose up --wait --wait-timeout 180
+docker compose logs --tail=50 agent-automation
+curl -fsS http://127.0.0.1:8931/health
+curl -fsS http://127.0.0.1:8931/ready
+```
+
+The bind mount is `${DOCKER_DATA}/agent-automation/data:/data`. On first
+start the service creates `/data/agent-automation.sqlite`, applies checksummed
+SQL from `migrations/sqlite/` transactionally and starts the API and worker.
+`/health` checks liveness. `/ready` also checks the migrated database and
+the in-process worker's heartbeat. Both probes stay at the root, even with
+a subpath. Run only one application instance per SQLite file; the API and
+worker share a serialized connection with WAL and foreign keys enabled.
+
+## PostgreSQL options
+
+**External PostgreSQL:** set `AGENT_AUTOMATION_DATABASE_URL` to a
+`postgresql://` connection string for an application-owned database. The
+single container uses it instead of SQLite and runs `migrations/` automatically.
+Use verified TLS for remote servers. A connection failure does not fall back
+to SQLite. Switching engines **does not migrate existing data**.
+
+**Existing or bundled PostgreSQL 18:** use [docker-compose.postgres.yml](../docker-compose.postgres.yml)
+with your existing project name, volume, secret files and `.env`. Do not
+start the SQLite stack against an existing installation. Run
+`export COMPOSE_FILE=docker-compose.postgres.yml` first in each shell for
+all split-stack commands below. Only the API publishes a port (loopback
+3000). The database and migrator use an internal network.
+
+1. For a new split stack, copy `.env.postgres.example` to `.env` instead
+   of `.env.example`. Keep the same project directory for upgrades.
 2. Provision five files from a secret manager or use this **first install only**
    example. The OAuth files must exist but can be empty. Never regenerate the
    keys for an existing database.
@@ -46,18 +107,32 @@ are **host paths**; Compose sets the corresponding container paths in
 `/run/secrets`. The cluster password never goes to Node; the migrator gets
 only the application database password.
 
-### Environment
+## Environment
+
+The table names the variables **inside the container**. The default Compose
+file maps `AGENT_AUTOMATION_*` host variables from `.env` to these names.
+In particular `AGENT_AUTOMATION_ENCRYPTION_KEY` maps to `ENCRYPTION_KEYS`,
+`AGENT_AUTOMATION_COPILOT_CLIENT_ID` to `GITHUB_CLIENT_ID`, and
+`AGENT_AUTOMATION_HOST_PORT` changes only the published port. For secrets
+use file mounts where practical: replace a value with its `_FILE` setting
+pointing at the mounted file. Plain environment values are visible to
+Docker administrators. See [AI providers](providers.md) for managed Azure,
+credit reporting and search.
 
 | Setting | Purpose |
 | --- | --- |
-| `PUBLIC_ORIGIN` | Exact public HTTPS origin, e.g. `https://automation.example.com`, without a path, query or credentials. Serve at the site root. |
+| `PUBLIC_ORIGIN` | Exact public HTTPS origin, e.g. `https://automation.example.com`, without a path, query or credentials. |
+| `BASE_URL` | `/` by default. A mount such as `/apps/automation` or a full HTTPS URL; a full URL also sets the public origin. Compose accepts `AGENT_AUTOMATION_BASE_URL` or `BASE_URL`. |
+| `SQLITE_PATH`, `DATABASE_URL` | Absolute SQLite file path, default `/data/agent-automation.sqlite`. PostgreSQL URL or complete `PG*` settings take precedence. Partial PostgreSQL settings are an error. |
 | `TRUSTED_PROXIES` | Comma-separated immediate peer IPs or narrowly scoped CIDRs. The example trusts only the host via the configured bridge gateway. |
+| `REQUIRE_PROXY_SECRET`, `PROXY_SECRET` | Optional additional `X-Agent-Automation-Proxy-Secret` check. Use `true` to require it and generate a separate secret with `openssl rand -hex 32`. Never reuse the encryption key. A supplied header is always checked. |
+| `AUTHENTIK_LOGOUT_URL` | Same-origin or HTTPS sign-out URL. Defaults to `/outpost.goauthentik.io/sign_out` on the public origin. |
 | `ADMIN_GROUP` | Exact Authentik group name, default `agent-automation-admins`. Assign administrators in Authentik before first sign-in. |
 | `ALLOWED_ORIGINS` | Comma-separated exact **outbound** HTTPS origins, e.g. `https://resource.openai.azure.com,https://fitness.example.com`. No paths or wildcards. Empty denies configurable destinations. Not a CORS setting. |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` | Keep `db:5432` for the bundled service. On a new volume, `deploy/init-db.sql` creates a non-superuser login owning the application database. Choose the login and database names before first start. |
 | `PGPASSWORD_FILE`, `POSTGRES_PASSWORD_FILE` | Separate application and bootstrap `postgres` passwords. Never use the cluster administrator as `PGUSER`. |
 | `ENCRYPTION_KEYS_FILE` | Comma-separated, standard base64-encoded 32-byte keys. The first encrypts new records; retain old keys for decryption until rotation finishes. |
-| `HOST`, `PORT` | Container listener `0.0.0.0:3000`. Compose maps `PORT` only to `127.0.0.1`; match the nginx upstream. |
+| `HOST`, `PORT` | Container listener `0.0.0.0:3000`. Match the nginx upstream to the published host port (8931 by default; split stack 3000). |
 | `WORKER_CONCURRENCY`, `UPLOAD_BYTES` | Per-worker parallelism 1–16 (default 4); per-file limit 1–67,108,864 bytes (default 16 MiB). Allow extra space for multipart fields at the proxy. |
 | `LOG_LEVEL` | `debug`, `info` (default), `warn`, `error` or `silent`. Protect logs as private data. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET_FILE` | For Copilot, use a GitHub App with device flow and expiring user access tokens. The app secret enables remote token revocation; without it revoke at GitHub as well as disconnecting locally. |
@@ -70,7 +145,7 @@ and its file variant. Restrict egress at the host/network too: allow necessary
 provider endpoints and approved services, not arbitrary private networks or
 cloud metadata services. The origin list is not a firewall.
 
-### Authentik and nginx
+## Authentik and nginx
 
 Configure a **forward auth (single application)** provider and outpost for
 `PUBLIC_ORIGIN`, with a secure HTTPS session cookie. Do not publish the raw
@@ -89,6 +164,14 @@ API, database or outpost listener to the Internet.
    query parameters. njs encodes the entire original URL as one Authentik `rd`
    value, preserving the query and existing percent escapes across sign-in.
 
+For `BASE_URL=/automation`, proxy `/automation` and `/automation/…`
+**without stripping the prefix** (no URI suffix on `proxy_pass`). Keep the
+outpost at `/outpost.goauthentik.io/`. Register the prefixed Strava callback
+`/automation/api/fitness/strava/callback` if enabled. API, streams, assets,
+deep links and notification links use the same prefix. The sign-out link
+is in **Settings**. If using the additional proxy secret, set the header
+from a protected proxy configuration file, not from an incoming header.
+
 The proxy authenticates the UI and API, discards incoming identity/forwarding
 headers, and passes only the outpost's stable `X-Authentik-Uid`, display name,
 username and `|`-separated groups. The API provisions accounts by UID.
@@ -98,14 +181,14 @@ Disable buffering, caching and compression on SSE streams at every hop.
 Avoid logging query strings, headers, bodies or cookies.
 
 **The host is part of the trust boundary.** Docker normally presents host
-loopback traffic as `172.30.42.1` on the example bridge. If the subnet overlaps
+traffic as `172.30.42.1` on the example bridge. If the subnet overlaps
 another network, change the subnet, gateway and `TRUSTED_PROXIES` together.
 Verify the actual socket peer on your platform; never trust an entire bridge
 or a forwarded IP header. Any local process able to use the trusted loopback
-port could assert identity. On a shared host remove `ports`, connect nginx to
+port could assert identity without the additional secret. On a shared host remove `ports`, connect nginx to
 a dedicated private network and trust only its fixed address.
 
-### Start and verify
+### Start and verify the split PostgreSQL stack
 
 ```sh
 docker compose --env-file .env config --quiet
@@ -151,6 +234,23 @@ encrypted off-host storage. A custom-format dump **is not encrypted**. Protect
 and version the matching key ring, other secrets, `.env`, image/release and
 proxy configuration separately. Without the matching keys encrypted
 credentials cannot be recovered. Test restores regularly.
+
+### Single-container SQLite
+
+Stop the service with `docker compose stop agent-automation`. Copy the **entire**
+`agent-automation/data` directory, including any WAL and shared-memory files,
+to a new protected backup location, then run `docker compose start agent-automation`.
+Never copy only the live main file. For a live backup use SQLite's online
+backup API or the `sqlite3` shell's `.backup` command on the host.
+
+Restore to an empty, private directory with the same file ownership and keys.
+Do not overlay a backup on stale WAL files. On an isolated host with external
+delivery blocked, run `sqlite3 /path/to/agent-automation.sqlite 'PRAGMA integrity_check;'`
+and expect `ok`. Start the replacement, verify readiness, accounts, credentials,
+jobs and recent history. Reconcile unfinished operations before restoring egress;
+never run the old and new copies simultaneously.
+
+### Bundled PostgreSQL
 
 Run this block as a unit for a maintenance snapshot. It stops writers, leaves
 `db` running and decodes the entire custom archive with `pg_restore` before
@@ -224,6 +324,17 @@ copies against live services.
 
 ## Rotate secrets and upgrade
 
+**Single container:** back up and stop the app. Set `AGENT_AUTOMATION_ENCRYPTION_KEY`
+to a new key followed by the old key(s), comma-separated. Run
+`docker compose run --rm --no-deps agent-automation npm run rotate-keys`.
+Only after it succeeds, remove old keys from the active setting (keep them for
+old backups) and run `docker compose up -d --force-recreate`. For upgrades,
+back up, pin the previous image, review migrations, then `docker compose pull`
+and `docker compose up --wait`. To roll back an incompatible migration, restore
+the backup, image and keys together.
+
+**Split PostgreSQL stack:**
+
 - **Encryption:** After a backup, leave API and worker stopped, database up.
   Replace the key file with a fresh key first, followed by the existing keys,
   comma-separated. Run the rotation command against the running database:
@@ -270,11 +381,14 @@ Actions access** if this repository lacks write access.
 
 [CI](../.github/workflows/ci.yml) validates Compose, installs the lockfile with
 Node 24, runs lint, type checks, both builds and unit tests, then runs integration
-and Playwright tests with a disposable PostgreSQL 18 `TEST_DATABASE_URL`. Use
+and Playwright tests with disposable SQLite files (subpath browser) and
+PostgreSQL 18 `TEST_DATABASE_URL` (root browser). Use
 only an isolated test database and synthetic fixtures; never point tests at a
 production instance or supply live provider credentials.
 
-The separate `compose-smoke` job builds and starts the actual stack on a fresh
+`sqlite-smoke` runs the actual single-container service and verifies a
+worker-completed run survives recreation with the bind mount. The separate
+`compose-smoke` job builds and starts the split stack on a fresh
 runner with generated secrets and empty provider files. It checks the static
 site, API liveness/readiness and worker heartbeat, then saves settings as a
 synthetic proxy identity. It recreates all containers with the same named

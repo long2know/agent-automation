@@ -1,13 +1,14 @@
 # Agent Automation
 
-One Node application has two entry points: the Fastify API (serving a Vite build) and
-a polling worker. PostgreSQL is the queue and source of truth. No request, browser session,
+One Node application runs the Fastify API (serving a Vite build) and a polling
+worker together by default. `--api-only` and the worker entry point allow separate
+PostgreSQL services. The database is the queue and source of truth. No request, browser session,
 AI provider or in-memory timer owns a scheduled occurrence. `shared/` contains versioned
 domain shapes, Zod validators and response types. `server/core.ts` defines the composition
 boundary. Server and shared ESM imports use `.js` suffixes, including from TypeScript.
 Feature-specific adapters live below `server/` and pages below `web/`. The root package
-and lockfile are shared. Unit tests use `node:test`, integration tests use a disposable
-PostgreSQL database, browser tests use Playwright. Use synthetic fixtures, never live grants.
+and lockfile are shared. Unit tests use `node:test`, integration tests use disposable
+SQLite files or PostgreSQL schemas, browser tests use Playwright. Use synthetic fixtures, never live grants.
 
 ## Reference decisions
 
@@ -38,9 +39,13 @@ leave it disabled if your intended storage, processing or transfer is not permit
 - Configuration comes from `server/config.ts`. Only operators authorize external HTTPS
   origins. Don't follow redirects or accept user-supplied executable commands. Use `AppError`
   for safe public errors. Use structured log fields for identifiers, never bodies or headers.
-- Migrations in `migrations/` run in order under an advisory lock. UUID keys, `owner_id`,
-  UTC `timestamptz`, snake_case columns, parameterized queries and transactional changes;
-  JSONB for immutable specifications, structured values and capability details.
+- Migrations are checksummed and transactional. PostgreSQL uses `migrations/`,
+  an advisory lock, JSONB, `timestamptz` and row locking. SQLite uses
+  `migrations/sqlite/`, `BEGIN IMMEDIATE`, JSON text, ISO UTC timestamps and WAL.
+  `server/sqlite.ts` serializes access through one connection, including awaited
+  transactions. Use the provided transaction client inside a transaction, not
+  another pool checkout. Both stores use UUID keys, `owner_id`, snake_case columns,
+  parameterized queries and durable uniqueness constraints.
 - A run has an immutable automation snapshot and a leased execution identity. Manual,
   chat, webhook and scheduled work use the same queue. Steps use stable identifiers;
   `{{stepId.path}}` references prior outputs, not code. A condition step stops on false.
@@ -59,7 +64,7 @@ leave it disabled if your intended storage, processing or transfer is not permit
 
 ## HTTP contracts
 
-Paths below are relative to `/api`. Read models are exported by `shared/index.ts`.
+Paths below are relative to `/api` under the configured mount. Read models are exported by `shared/index.ts`.
 Lists return `Page<T>` with `q`, `offset`, `limit` (default 50, maximum 200) unless
 marked as arrays. CRUD means list, GET by id, POST input, PUT full input, DELETE by id.
 Updates return the resource, DELETE returns 204. Errors use `ApiError` with a request ID.
@@ -73,16 +78,17 @@ explicit grants and admin routes.
 | Route | Contract |
 | --- | --- |
 | `GET /session`, `PUT /settings` | `Session`; submit `Settings` and receive `User` |
+| `GET /azure/credit` | Subscription-wide monthly USD `AzureCredit` estimate, configured viewer only |
 | `GET /dashboard`, `GET /search?q=` | `Dashboard`, `SearchHit[]` |
 | `GET /admin/users`, `PUT /admin/users/:id` | `Page<ManagedUser>`, `{enabled}` to `ManagedUser` (no private settings) |
 | `GET/PUT /admin/settings`, `GET /admin/audit` | `Platform`, `Page<Audit>` |
 | `/connections` | CRUD `ConnectionInput` to `Connection`; `?kind=` filters; credentials write-only |
 | `POST /connections/:id/test`, `POST /connections/:id/disconnect` | `Connection` |
 | `GET /connections/:id/models`, `POST /connections/:id/device`, `POST /connections/:id/poll` | `ModelInfo[]`, `DeviceCode`, `DeviceStatus` |
-| `GET /connectors`, `GET /tools`, `GET /connections/:id/tools` | `Manifest[]`, enabled `ToolDefinition[]`, discovered MCP `ToolDefinition[]` |
+| `GET /connectors`, `GET /tools`, `GET /connections/:id/tools` | `Manifest[]`, enabled `ToolDefinition[]` (`?scope=native` skips remote MCP discovery), discovered MCP `ToolDefinition[]` |
 | `/agents`, `/skills`, `/memory` | CRUD `AgentInput`, `SkillInput`, `MemoryInput` to `Agent`, `Skill`, `Memory` |
 | `GET /agents/:id/versions`, `GET /skills/:id/versions` | `Page<Agent>`, `Page<Skill>` |
-| `POST /chat` | `{agentId,prompt,conversationId?,model?,reasoning?}` to `ChatResponse` |
+| `POST /chat` | `{agentId,prompt,conversationId?,model?,reasoning?,webSearch?}` to `ChatResponse`; `webSearch` restricts grants to `off`, `brave`, `searxng` or `azure` |
 | `GET /conversations`, `DELETE /conversations/:id`, `GET /conversations/:id/messages` | `Page<Conversation>`, 204, `Page<Message>` |
 | `/automations` | CRUD `AutomationInput` to `Automation`; list accepts `?scope=workflows` |
 | `POST /schedules/preview` | `Trigger` to `SchedulePreview` |

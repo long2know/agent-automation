@@ -113,26 +113,30 @@ export class Proposals {
   constructor(request: ModelRequest, native: NativeConnector[] = []) {
     this.signal = request.signal;
     const trusted = new Set(native.flatMap(({ manifest }) => manifest.tools.map((tool) => tool.inputSchema)));
-    for (const tool of request.tools) {
+    const history = new Map<string, Binding>();
+    for (const tool of [...request.tools, ...(request.historyTools ?? [])]) {
       const name = alias(tool.name);
       if (
         !/^[\w.-]{1,160}$/.test(tool.name) ||
-        this.bindings.has(name) ||
+        history.has(name) ||
         tool.agentAllowed === false ||
         tool.inputSchema.type !== "object" ||
-        this.bindings.size >= 128
+        history.size >= 128
       )
         throw unexpectedTool();
       const local = trusted.has(tool.inputSchema);
       if (!local) validateSchema(tool.inputSchema);
-      this.bindings.set(name, {
+      const binding: Binding = {
         name: tool.name,
         schema: tool.inputSchema,
         matches: local ? matchesNativeSchema : matchesSchema,
-      });
+      };
+      history.set(name, binding);
+      if (!request.tools.includes(tool)) continue;
+      this.bindings.set(name, binding);
       this.definitions.push(this.definition(name, tool));
     }
-    this.history = conversation(request.messages, this.bindings);
+    this.history = conversation(request.messages, history);
   }
 
   private definition(name: string, tool: ToolDefinition): Tool {

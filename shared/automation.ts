@@ -10,6 +10,7 @@ import {
   reasoning,
   timezone,
   type Usage,
+  webSearch,
 } from "./domain.js";
 
 export const triggerSchema = z.strictObject({
@@ -44,6 +45,7 @@ export const promptFields = {
   prompt: z.string().trim().min(1).max(64000),
   model: modelRef.optional(),
   reasoning: reasoning.optional(),
+  webSearch: webSearch.optional(),
   session: z.enum(["fresh", "job", "agent", "conversation"]).default("fresh"),
   conversationId: id.optional(),
 };
@@ -72,6 +74,11 @@ export const stepSchema = z.discriminatedUnion("kind", [
 ]);
 export type Step = z.infer<typeof stepSchema>;
 export type AgentStep = Extract<Step, { kind: "agent" }>;
+
+export function isModelStep(step: { kind: Step["kind"]; tool?: string }): boolean {
+  return step.kind === "agent" || (step.kind === "tool" && step.tool === "search.azure");
+}
+
 export const automationSchema = z.strictObject({
   name,
   description,

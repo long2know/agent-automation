@@ -17,6 +17,7 @@ import { api } from "../../api";
 import { useAction, useExecutionDetail, useExecutionStream, useResource } from "../../hooks";
 import { ErrorState, QueryState, StatusBadge, Time, useUiStyles } from "../../ui";
 import { Markdown } from "./Markdown";
+import { SearchSources } from "./SearchSources";
 
 const useStyles = makeStyles({
   activity: {
@@ -121,6 +122,9 @@ const RunDetails = memo(function RunDetails({ run }: { run: ExecutionDetail }) {
           ))}
         </details>
       )}
+      {tools.map((tool) => (
+        <SearchSources key={tool.key} tool={tool} />
+      ))}
       {tools.length > 0 && <Body1Strong>Tool activity</Body1Strong>}
       {tools.map((tool) => (
         <details key={tool.key}>

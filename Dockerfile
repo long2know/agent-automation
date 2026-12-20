@@ -16,7 +16,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY migrations/ ./migrations/
 COPY LICENSE THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /app/.copilot-runtime
+RUN install -d -o node -g node -m 0700 /app/.copilot-runtime /data
 USER node
 EXPOSE 3000
 STOPSIGNAL SIGTERM

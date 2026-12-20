@@ -1,8 +1,7 @@
 import { DateTime } from "luxon";
-import type { PoolClient } from "pg";
-import { type Settings, settingsSchema } from "../../shared/index.js";
-import type { App, Db, Delivery, Notifications } from "../core.js";
-import { transaction } from "../db.js";
+import { type Notification, type Settings, settingsSchema } from "../../shared/index.js";
+import type { App, Db, DbClient, Delivery, Notifications } from "../core.js";
+import { lock, transaction } from "../db.js";
 import { AppError, conflict, invalid, notFound } from "../errors.js";
 import { endpoint } from "../network.js";
 import { completion } from "./policy.js";
@@ -35,11 +34,31 @@ interface Recipient {
   endpoint: string | null;
 }
 
-function inTransaction(db: Db, work: (client: PoolClient) => Promise<void>) {
+function inTransaction(db: Db, work: (client: DbClient) => Promise<void>) {
   return "release" in db ? work(db) : transaction(db, work);
 }
 
-async function enqueue(app: App, db: PoolClient, delivery: Delivery, finalizing: boolean) {
+export type DeliveryEvent = Pick<Notification, "id" | "executionId" | "status">;
+
+// Only an inserted or successfully fenced delivery can write history, in the same transaction.
+export async function recordDelivery(
+  db: DbClient,
+  { id, executionId, status }: DeliveryEvent,
+  attempts?: number,
+) {
+  if (!executionId) return;
+  const message = {
+    sent: "Notification delivered",
+    failed: "Notification failed",
+    pending: attempts === undefined ? "Notification queued" : "Notification retry scheduled",
+  }[status];
+  await db.query(
+    `INSERT INTO execution_events (execution_id,type,message,data) VALUES ($1,'notification',$2,$3)`,
+    [executionId, message, { notificationId: id, status, attempts }],
+  );
+}
+
+async function enqueue(app: App, db: DbClient, delivery: Delivery, finalizing: boolean) {
   const { ownerId, executionId, channelId, channelRevision, dedupKey, urgent } = delivery;
   const text = notificationText(delivery.message);
   if (!text || !dedupKey.trim() || dedupKey.includes("\0") || Buffer.byteLength(dedupKey) > 1024) {
@@ -51,17 +70,17 @@ async function enqueue(app: App, db: PoolClient, delivery: Delivery, finalizing:
   // Keep the approved revision stable through insertion without waiting on an edit or disconnect.
   const { rows } = await db.query<Recipient>(
     `SELECT u.settings,c.id AS "channelId",c.access_revision AS "channelRevision",c.endpoint FROM users u
-     LEFT JOIN LATERAL (
+     LEFT JOIN (
        SELECT id,access_revision,config->>'endpoint' AS endpoint FROM connections c
        WHERE c.id=$3 AND c.kind='webhook' AND c.deleted_at IS NULL
          AND c.status NOT IN ('disconnecting','disconnected','authorization')
-         AND (c.owner_id=u.id OR (c.visibility<>'private' AND EXISTS (
-           SELECT FROM access_grants WHERE user_id=u.id AND connection_id=c.id)))
-         AND EXISTS (SELECT FROM users WHERE id=c.owner_id AND enabled)
-       FOR SHARE OF c SKIP LOCKED
+         AND (c.owner_id=$1 OR (c.visibility<>'private' AND EXISTS (
+           SELECT 1 FROM access_grants WHERE user_id=$1 AND connection_id=c.id)))
+         AND EXISTS (SELECT 1 FROM users WHERE id=c.owner_id AND enabled)
+       ${lock(db, "FOR SHARE OF c SKIP LOCKED")}
      ) c ON true
-     WHERE u.id=$1 AND u.enabled AND ($2::uuid IS NULL OR EXISTS (
-       SELECT FROM executions WHERE owner_id=u.id AND id=$2 AND NOT dry_run))`,
+     WHERE u.id=$1 AND u.enabled AND (EXISTS (
+       SELECT 1 FROM executions WHERE owner_id=u.id AND id=$2 AND NOT dry_run) OR $2 IS NULL)`,
     [ownerId, executionId, channelId],
   );
   const recipient = rows[0];
@@ -88,20 +107,12 @@ async function enqueue(app: App, db: PoolClient, delivery: Delivery, finalizing:
   if (!urgent && !settings.success) error = "Invalid notification settings.";
   const available = urgent || error || !settings.success ? null : quietUntil(settings.data);
   const status = error ? "failed" : channelId || available ? "pending" : "sent";
-  await db.query(
-    `WITH queued AS (
-       INSERT INTO notifications
-         (owner_id,execution_id,channel_id,message,dedup_key,available_at,status,attempts,error,channel_revision)
-       VALUES ($1,$2,$3,$4,$5,coalesce($6::timestamptz,now()),$7,$8,$9,$10)
-       ON CONFLICT (owner_id,dedup_key) DO NOTHING
-       RETURNING id,execution_id,status
-     )
-     INSERT INTO execution_events (execution_id,type,message,data)
-     SELECT execution_id,'notification',
-       CASE status WHEN 'sent' THEN 'Notification delivered' WHEN 'failed' THEN 'Notification failed'
-         ELSE 'Notification queued' END,
-       jsonb_build_object('notificationId',id,'status',status)
-     FROM queued WHERE execution_id IS NOT NULL`,
+  const queued = await db.query<DeliveryEvent>(
+    `INSERT INTO notifications
+       (owner_id,execution_id,channel_id,message,dedup_key,available_at,status,attempts,error,channel_revision)
+     VALUES ($1,$2,$3,$4,$5,coalesce($6,now()),$7,$8,$9,$10)
+     ON CONFLICT (owner_id,dedup_key) DO NOTHING
+     RETURNING id,execution_id AS "executionId",status`,
     [
       ownerId,
       executionId,
@@ -115,6 +126,7 @@ async function enqueue(app: App, db: PoolClient, delivery: Delivery, finalizing:
       recipient.channelRevision,
     ],
   );
+  if (queued.rows[0]) await recordDelivery(db, queued.rows[0]);
 }
 
 export const send: Notifications["send"] = (app, delivery, db = app.db) =>
@@ -122,6 +134,11 @@ export const send: Notifications["send"] = (app, delivery, db = app.db) =>
 
 export const finished: Notifications["finished"] = (app, run, spec, db = app.db) =>
   inTransaction(db, async (client) => {
-    const delivery = await completion(client, run, spec, app.config.publicOrigin);
+    const delivery = await completion(
+      client,
+      run,
+      spec,
+      `${app.config.publicOrigin}${app.config.basePath ?? ""}`,
+    );
     if (delivery) await enqueue(app, client, delivery, true);
   });

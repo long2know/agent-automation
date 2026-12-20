@@ -12,7 +12,9 @@ import {
   settingsSchema,
 } from "../../shared/index.js";
 import type { App, Enqueue, RunContext } from "../core.js";
+import { pool } from "../db.js";
 import { AppError, authorization, conflict } from "../errors.js";
+import { migrate } from "../migrate.js";
 import { finishSession, openSession } from "./chat.js";
 import { registerChatRoutes } from "./index.js";
 
@@ -180,6 +182,21 @@ test("chat overrides survive follow-ups, reset effort on model changes and clear
   await send({ model: null }, { model: null, reasoning: null });
 });
 
+test("chat search restrictions are validated and apply only to the queued prompt", async (t) => {
+  const { api, queue } = setup(t);
+  const send = (input: object) =>
+    api.inject({ method: "POST", url: "/api/chat", payload: { agentId, prompt, ...input } });
+  assert.equal((await send({ webSearch: "unrecognized" })).statusCode, 400);
+  assert.equal((await send({ webSearch: "off" })).statusCode, 202);
+  assert.equal((await send({ conversationId, webSearch: "brave" })).statusCode, 202);
+  assert.equal((await send({ conversationId })).statusCode, 202);
+  const steps = queue.map((turn) => turn.spec?.steps[0]);
+  assert.deepEqual(
+    steps.map((step) => step?.kind === "agent" && step.webSearch),
+    ["off", "brave", undefined],
+  );
+});
+
 test("unavailable and concurrently changed selections never silently revert to inherited routing", async (t) => {
   const { api, queue, flags, stored } = setup(t);
   const followUp = (input: object) =>
@@ -287,4 +304,58 @@ test("shared agent and selected conversations include prior steps of this run, n
     );
     assert.deepEqual(stored.model, model);
   }
+});
+
+test("SQLite retains the order of tied messages and only resumes an identical prompt under lease", async (t) => {
+  const { app, api } = setup(t);
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  app.db = db;
+  await migrate(db);
+  await db.query("INSERT INTO users (id,uid,name) VALUES ($1,'owner','Owner')", [ownerId]);
+  await db.query("INSERT INTO agents (id,owner_id,config) VALUES ($1,$2,'{}')", [agentId, ownerId]);
+  await db.query("INSERT INTO conversations (id,owner_id,agent_id,title,model) VALUES ($1,$2,$3,'Week',$4)", [
+    conversationId,
+    ownerId,
+    agentId,
+    model,
+  ]);
+  const [low, high] = [randomUUID(), randomUUID()].sort();
+  await db.query(
+    `INSERT INTO messages (id,owner_id,conversation_id,role,content,created_at) VALUES
+     ($1,$3,$4,'user','Ask first',$5),($2,$3,$4,'assistant','Reply next',$5)`,
+    [high, low, ownerId, conversationId, new Date("2026-01-01T00:00:00Z")],
+  );
+  const leaseToken = randomUUID();
+  await db.query(
+    `INSERT INTO executions (id,owner_id,conversation_id,spec,source,status,lease_token,lease_until)
+     VALUES ($1,$2,$3,'{"name":"Chat"}','chat','running',$4,time_add(now(),60000))`,
+    [executionId, ownerId, conversationId, leaseToken],
+  );
+  const ctx = {
+    app,
+    key: "chat",
+    signal: new AbortController().signal,
+    run: { ownerId, id: executionId, leaseToken, conversationId },
+  } as RunContext;
+  const step: AgentStep = {
+    id: ctx.key,
+    kind: "agent",
+    agentId,
+    prompt,
+    session: "conversation",
+    conversationId,
+  };
+  await openSession(ctx, step, "Assistant");
+  const session = await openSession(ctx, step, "Assistant");
+  assert.deepEqual(
+    session.history.map((entry) => entry.content),
+    ["Ask first", "Reply next"],
+  );
+  await assert.rejects(openSession(ctx, { ...step, prompt: "Changed" }, "Assistant"), { code: "conflict" });
+  const base = `/api/conversations/${conversationId}`;
+  assert.equal((await api.inject({ method: "DELETE", url: base })).statusCode, 409);
+  const messages = await api.inject(`${base}/messages?q=REPLY`);
+  assert.equal(messages.json().items[0].content, "Reply next");
+  assert.deepEqual((await api.inject("/api/conversations?q=week")).json().items[0].model, model);
 });

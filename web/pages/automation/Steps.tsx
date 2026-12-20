@@ -17,7 +17,7 @@ import {
 import { AddRegular, ArrowDownRegular, ArrowUpRegular, DeleteRegular } from "@fluentui/react-icons";
 import { useId } from "react";
 import { useFieldArray, useFormContext, useWatch } from "react-hook-form";
-import type { AutomationInput, Condition } from "../../../shared/index.js";
+import { type AutomationInput, type Condition, isModelStep } from "../../../shared/index.js";
 import { api } from "../../api";
 import { useResource } from "../../hooks";
 import { ErrorState, FormField, Loading, useUiStyles } from "../../ui";
@@ -188,8 +188,8 @@ export function Steps({ selected, select, jobId, errorAt }: Props) {
   const { control, setValue, getValues, formState } = useFormContext<Draft, unknown, AutomationInput>();
   const { fields, append, move, remove } = useFieldArray({ name: "steps", keyName: "rowKey", control });
   const steps = useWatch({ control, name: "steps" });
-  const hybrid = steps.some((step) => step.kind === "agent");
-  const agents = useAgents(hybrid);
+  const hybrid = steps.some(isModelStep);
+  const agents = useAgents(steps.some((step) => step.kind === "agent"));
   const tools = useResource(["tools"], api.tools, {
     enabled: steps.some(
       (step) =>

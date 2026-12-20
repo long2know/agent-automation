@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import Fastify from "fastify";
 import {
   automationSchema,
@@ -10,7 +10,9 @@ import {
   type User,
 } from "../../shared/index.js";
 import type { App, NativeConnector, ResolvedConnection, RunContext, ToolCall } from "../core.js";
+import { pool } from "../db.js";
 import { AppError, notFound, Suspension, ToolFailure } from "../errors.js";
+import { migrate } from "../migrate.js";
 import { internalConnectors, registerToolRoutes, tools } from "./index.js";
 import { assertSafeData, matchesSchema, validateSchema } from "./validation.js";
 
@@ -130,6 +132,21 @@ function install(app: App, tool: ToolDefinition, execute: NativeConnector["execu
     manifest: { ...internalConnectors[0].manifest, id: "fixture", tools: [tool] },
     execute,
   });
+}
+
+async function sqliteFixture(t: TestContext, call: ToolCall) {
+  const { app, ctx } = fixture(call);
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  app.db = db;
+  await migrate(db);
+  await db.query("INSERT INTO users (id,uid,name) VALUES ($1,'owner','Owner')", [ownerId]);
+  await db.query(
+    `INSERT INTO executions (id,owner_id,spec,source,status,lease_token,lease_until,created_at)
+     VALUES ($1,$2,$3,'tool','running',$4,time_add(now(),60000),$5)`,
+    [ctx.run.id, ownerId, ctx.run.spec, ctx.run.leaseToken, new Date(now)],
+  );
+  return { app, ctx, db };
 }
 
 test("the tool API validates before queuing a single owner-bound step, never inline execution", async (t) => {
@@ -371,6 +388,67 @@ test("history reads use the execution owner and serialize only the selected time
     },
   });
   assert.deepEqual(await tools.invoke(ctx, call), { items: [{ ...row, createdAt: now }], total: 1 });
+});
+
+test("SQLite history compares UTC instants and reuses a result only for structurally equal input", async (t) => {
+  const since = "2026-01-15T13:00:00+01:00";
+  const call = { name: "history.list", input: { q: "test", since } };
+  const { ctx, db } = await sqliteFixture(t, call);
+  const result = await tools.invoke(ctx, call);
+  assert.deepEqual(result, {
+    total: 1,
+    items: [
+      {
+        id: ctx.run.id,
+        name: "Test",
+        automationId: null,
+        status: "running",
+        source: "tool",
+        dryRun: false,
+        createdAt: now,
+        startedAt: null,
+        finishedAt: null,
+        error: null,
+      },
+    ],
+  });
+  await db.query("UPDATE executions SET created_at=time_add(created_at,-1) WHERE id=$1", [ctx.run.id]);
+  assert.deepEqual(await tools.invoke(ctx, { ...call, input: { since, q: "test" } }), result);
+  await assert.rejects(tools.invoke(ctx, { ...call, input: { since, q: "other" } }), { code: "conflict" });
+});
+
+test("SQLite rechecks the approved automation revision inside the child enqueue transaction", async (t) => {
+  const automationId = randomUUID();
+  const call = { name: "automations.run", input: { automationId } };
+  for (const edited of [false, true]) {
+    const { app, ctx, db } = await sqliteFixture(t, call);
+    await db.query("INSERT INTO automations (id,owner_id,spec,updated_at) VALUES ($1,$2,$3,$4)", [
+      automationId,
+      ownerId,
+      ctx.run.spec,
+      new Date(now),
+    ]);
+    ctx.approve = async (key, action, details) => {
+      assert.deepEqual(details.automation, { name: "Test", revision: now });
+      await db.query(
+        `INSERT INTO approvals (owner_id,execution_id,key,action,details,status,expires_at)
+         VALUES ($1,$2,$3,$4,$5,'approved',time_add(now(),60000))`,
+        [ownerId, ctx.run.id, key, action, details],
+      );
+      if (edited) {
+        await db.query("UPDATE automations SET updated_at=time_add(updated_at,1) WHERE id=$1", [
+          automationId,
+        ]);
+      }
+    };
+    app.scheduler.enqueue = async (_, request, client) => {
+      assert.ok(client && !edited);
+      assert.equal(request.automationId, automationId);
+      return ctx.run;
+    };
+    if (edited) await assert.rejects(tools.invoke(ctx, call), { code: "conflict" });
+    else assert.deepEqual(await tools.invoke(ctx, call), { executionId: ctx.run.id });
+  }
 });
 
 test("the real Streamable HTTP client discovers without granting or dispatching; invocation ignores remote trust hints", async (t) => {

@@ -134,7 +134,7 @@ export async function authorize(app: App, ownerId: string, connectionId: string)
     response_type: "code",
     scope: "read,activity:read_all",
     state,
-    redirect_uri: `${app.config.publicOrigin}${callbackPath}`,
+    redirect_uri: `${app.config.publicOrigin}${app.config.basePath ?? ""}${callbackPath}`,
   }).toString();
   return { url: url.href };
 }

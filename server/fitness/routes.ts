@@ -4,13 +4,13 @@ import { z } from "zod";
 import { activitySchema, id, platformSchema } from "../../shared/index.js";
 import { lockConnections } from "../connections.js";
 import type { App, Register } from "../core.js";
-import { audit, transaction } from "../db.js";
+import { audit, sql, transaction } from "../db.js";
 import { forbidden, invalid } from "../errors.js";
 import { params } from "../pages.js";
 import { prepareFile } from "./files.js";
 import { numericId, parseJson } from "./identifiers.js";
 import { migrateState } from "./migration.js";
-import { reconcile, records } from "./records.js";
+import { artifactExpiry, reconcile, records } from "./records.js";
 import { authorize, callback, callbackPath, checkSource } from "./strava.js";
 
 async function readFile(part: MultipartFile, limit: number) {
@@ -70,12 +70,15 @@ async function stageFile(app: App, request: FastifyRequest) {
   const { format } = await prepareFile(filename, bytes, activity, app.config.uploadBytes);
   await transaction(app.db, async (client) => {
     await lockConnections(client, ownerId, [sourceId]);
+    const expires = artifactExpiry(client, "coalesce(CAST(settings->>'artifactDays' AS int),$7)");
+    // A replacement staged in the same millisecond must not match an older import's cleanup.
+    const revision = sql(client, "now()", "greatest(now(),time_add(activity_files.created_at,1))");
     await client.query(
       `INSERT INTO activity_files (owner_id,source_id,strava_id,activity,filename,bytes,expires_at)
-       SELECT $1,$2,$3,$4,$5,$6,now()+coalesce((settings->>'artifactDays')::int,$7)*interval '1 day'
+       SELECT $1,$2,$3,$4,$5,$6,${expires}
        FROM platform WHERE id=1
        ON CONFLICT (owner_id,source_id,strava_id) DO UPDATE SET activity=excluded.activity,
-         filename=excluded.filename,bytes=excluded.bytes,expires_at=excluded.expires_at,created_at=now()`,
+         filename=excluded.filename,bytes=excluded.bytes,expires_at=excluded.expires_at,created_at=${revision}`,
       [
         ownerId,
         sourceId,
@@ -103,7 +106,9 @@ export const registerFitnessRoutes: Register = (api, app) => {
   );
   api.get(callbackPath, { exposeHeadRoute: false }, async (request, reply) => {
     await callback(app, request.user.id, request.query, AbortSignal.timeout(30_000));
-    return reply.header("Referrer-Policy", "no-referrer").redirect("/connections", 303);
+    return reply
+      .header("Referrer-Policy", "no-referrer")
+      .redirect(`${app.config.basePath ?? ""}/connections`, 303);
   });
   api.post("/api/fitness/files", (request) => stageFile(app, request));
   api.post("/api/fitness/migrate", async (request) => {

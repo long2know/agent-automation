@@ -2,8 +2,182 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z } from "zod";
 import { providers } from "../../server/providers/index.js";
-import type { Agent, ChatResponse, Connection, Dashboard, ModelInfo } from "../../shared/index.js";
+import type {
+  Agent,
+  ChatResponse,
+  Connection,
+  Dashboard,
+  Execution,
+  ModelInfo,
+  Page,
+  Session,
+} from "../../shared/index.js";
 import { azure, providerKey, runNext, setup } from "./harness.js";
+
+const managed = {
+  AZURE_USERS: "authentik:alice",
+  AZURE_OPENAI_ENDPOINT: "https://operator.openai.azure.com",
+  AZURE_OPENAI_API_KEY: providerKey,
+  AZURE_OPENAI_API_MODE: "responses",
+  AZURE_OPENAI_DEPLOYMENT: "small,reporter",
+  AZURE_OPENAI_DEFAULT_MODELS: "chat:reporter,memory:small",
+};
+
+test("a managed Azure connection is private, read-only and reauthorized before background use", async (t) => {
+  const { alice, admin, app, bob, restart } = await setup(t, undefined, {
+    ...managed,
+    AZURE_CREDIT_VIEWER: "authentik:alice",
+    AZURE_CREDIT_MONTHLY_USD: "100",
+    AZURE_CREDIT_SUBSCRIPTION_ID: "10000000-0000-4000-a000-000000000001",
+    AZURE_CREDIT_TENANT_ID: "20000000-0000-4000-a000-000000000002",
+    AZURE_CREDIT_CLIENT_ID: "30000000-0000-4000-a000-000000000003",
+    AZURE_CREDIT_CLIENT_SECRET: "synthetic-billing-credential",
+  });
+  const session = await alice.get<Session>("/session");
+  const { items } = await alice.get<Page<Connection>>("/connections?kind=azure");
+  assert.equal(items.length, 1);
+  const [provider] = items;
+  assert.equal(provider.managed, true);
+  assert.equal(provider.visibility, "private");
+  assert.deepEqual(session.azureDefault, { providerId: provider.id, model: "reporter" });
+  assert.equal(provider.config.memoryModel, "small");
+  assert.equal(session.canViewAzureCredit, true);
+  assert.equal((await admin.get<Session>("/session")).canViewAzureCredit, false);
+  await admin.expect(404, "GET", "/azure/credit");
+  const path = `/connections/${provider.id}`;
+  await admin.expect(404, "GET", path);
+  await bob.expect(404, "GET", path);
+  await bob.expect(403, "POST", "/connections", {
+    kind: "webhook",
+    name: "Not approved",
+    config: { endpoint: managed.AZURE_OPENAI_ENDPOINT },
+  });
+  await alice.expect(403, "PUT", path, azure);
+  await alice.expect(403, "DELETE", path);
+  await alice.expect(403, "POST", `${path}/disconnect`);
+  const saved = await app.db.query("SELECT * FROM connections WHERE managed");
+  assert.equal((await app.db.query("SELECT 1 FROM credentials")).rowCount, 0);
+  assert.doesNotMatch(
+    JSON.stringify([session, items, saved.rows]),
+    /synthetic-(model-key|billing-credential)/,
+  );
+  const fresh = await restart();
+  assert.deepEqual((await fresh.alice.get<Session>("/session")).azureDefault, session.azureDefault);
+  const resolved = await fresh.app.connections.get(session.user.id, provider.id);
+  assert.equal(resolved.credentials.apiKey, providerKey);
+  assert.equal(resolved.accessRevision, 1);
+  assert.ok(fresh.app.config.azure);
+  fresh.app.config.azure.users = ["authentik:bob"];
+  await assert.rejects(fresh.app.connections.get(session.user.id, provider.id), { status: 403 });
+  assert.equal((await fresh.alice.get<Session>("/session")).azureDefault, undefined);
+  await fresh.alice.expect(404, "GET", path);
+});
+
+test("a granted Web IQ chat charges the hosted search separately and sends only its query to the search tool", async (t) => {
+  const requests: string[] = [];
+  const query = "Example forecast";
+  const env = await setup(
+    t,
+    async (url, init) => {
+      assert.equal(String(url), `${managed.AZURE_OPENAI_ENDPOINT}/openai/v1/responses`);
+      assert.equal(new Headers(init?.headers).get("api-key"), providerKey);
+      const body = z
+        .object({
+          model: z.literal("reporter"),
+          store: z.literal(false),
+          input: z.unknown(),
+          tools: z.array(z.object({ type: z.string(), name: z.string().optional() })).optional(),
+        })
+        .parse(JSON.parse(String(init?.body)));
+      const tool = body.tools?.[0];
+      requests.push(tool?.type ?? "answer");
+      const message = (text: string) => ({
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text }],
+      });
+      let output: unknown[];
+      if (tool?.type === "function") {
+        assert.equal(body.tools?.length, 1);
+        output = [
+          {
+            type: "function_call",
+            name: tool.name,
+            call_id: "search1",
+            arguments: JSON.stringify({ query }),
+          },
+        ];
+      } else if (tool?.type === "web_search") {
+        assert.equal(body.input, query);
+        assert.doesNotMatch(String(init?.body), /private context/);
+        output = [
+          {
+            type: "web_search_call",
+            status: "completed",
+            action: { type: "search", sources: [{ url: "https://weather.example.test/" }] },
+          },
+          message("Sunny"),
+        ];
+      } else {
+        assert.match(JSON.stringify(body.input), /weather.example.test/);
+        output = [message("Sunny today.")];
+      }
+      const response = { status: "completed", output, usage: { input_tokens: 10, output_tokens: 4 } };
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+    managed,
+  );
+  env.app.providers = providers;
+  const providerId = (await env.alice.get<Session>("/session")).azureDefault?.providerId;
+  assert.ok(providerId);
+  const agent = await env.alice.create<Agent>("/agents", {
+    name: "Weather",
+    instructions: "Use public forecasts.",
+    tools: [{ name: "search.azure", connectionId: providerId, mode: "allow" }],
+  });
+  const { executionId } = await env.alice.post<ChatResponse>(
+    "/chat",
+    { agentId: agent.id, prompt: "Forecast? (private context)", webSearch: "azure" },
+    202,
+  );
+  await runNext(env.app);
+  const done = await env.alice.execution(executionId);
+  assert.equal(done.status, "succeeded", done.error ?? undefined);
+  assert.deepEqual(requests, ["function", "web_search", "answer"]);
+  assert.equal(done.usage.length, 3);
+  assert.equal(
+    done.usage.reduce((sum, item) => sum + item.toolCalls, 0),
+    1,
+  );
+  assert.match(JSON.stringify(done.steps), /weather.example.test/);
+});
+
+test("the shared Brave cap survives a restart and does not silently use another provider", async (t) => {
+  let sent = 0;
+  const env = await setup(
+    t,
+    async (url) => {
+      assert.equal(new URL(String(url)).hostname, "api.search.brave.com");
+      sent++;
+      return Response.json({ web: { results: [{ title: "Example", url: "https://example.test/" }] } });
+    },
+    { BRAVE_API_KEY: "synthetic-brave-key", BRAVE_MONTHLY_LIMIT: "1", SEARCH_ENDPOINT: "http://search:8080" },
+  );
+  const tool = { name: "search.brave", input: { query: "public example" } };
+  const first = await env.alice.post<Execution>("/tools/run", tool, 202);
+  await runNext(env.app);
+  const done = await env.alice.execution(first.id);
+  assert.equal(done.status, "succeeded", done.error ?? undefined);
+  const fresh = await env.restart();
+  const second = await fresh.bob.post<Execution>("/tools/run", tool, 202);
+  await runNext(fresh.app);
+  const limited = await fresh.bob.execution(second.id);
+  assert.equal(limited.status, "failed");
+  assert.match(limited.error ?? "", /monthly Brave/);
+  assert.equal(sent, 1);
+});
 
 test("malformed paid tool proposals remain charged across worker retries", async (t) => {
   let requests = 0;

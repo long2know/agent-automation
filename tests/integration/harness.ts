@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { TestContext } from "node:test";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import { createApplication } from "../../server/app.js";
 import { loadConfig } from "../../server/config.js";
 import type { App } from "../../server/core.js";
 import { pool } from "../../server/db.js";
-import { migrate } from "../../server/migrate.js";
 import type { ApiError, ConnectionInput, Execution, ExecutionDetail } from "../../shared/index.js";
+import { testDatabase } from "../database.js";
 
 const origin = "https://automation.example.test";
 const modelEndpoint = "https://models.example.test";
@@ -39,7 +39,7 @@ export function headers(uid: string) {
   };
 }
 
-function client(api: FastifyInstance, uid: string) {
+function client(api: FastifyInstance, uid: string, basePath = "") {
   const expect = async (
     status: number,
     method: HTTPMethods,
@@ -49,7 +49,7 @@ function client(api: FastifyInstance, uid: string) {
   ) => {
     const response = await api.inject({
       method,
-      url: `/api${path}`,
+      url: `${basePath}/api${path}`,
       headers: { ...headers(uid), ...(version !== undefined ? { "if-match": `"${version}"` } : {}) },
       remoteAddress: "127.0.0.1",
       payload,
@@ -83,44 +83,30 @@ const noNetwork: typeof fetch = async () => {
   throw new Error("Unexpected external HTTP request in an integration test");
 };
 
-export async function setup(t: TestContext, http: typeof fetch = noNetwork) {
+export async function setup(t: TestContext, http: typeof fetch = noNetwork, options: NodeJS.ProcessEnv = {}) {
   t.mock.method(globalThis, "fetch", http);
-  const databaseUrl = process.env.TEST_DATABASE_URL;
-  assert.ok(databaseUrl, "Set TEST_DATABASE_URL to a disposable PostgreSQL database");
-  const url = new URL(databaseUrl);
-  const schema = `integration_${randomUUID().replaceAll("-", "")}`;
-  // Startup options apply to every pooled connection, including concurrent workers. No public fallback.
-  url.searchParams.set("options", `-c timezone=UTC -c search_path=${schema}`);
+  const fixture = await testDatabase();
   const config = loadConfig({
-    DATABASE_URL: url.href,
+    ...fixture.env,
     ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
     PUBLIC_ORIGIN: origin,
     TRUSTED_PROXIES: "127.0.0.1",
     ADMIN_GROUP: "operators",
     ALLOWED_ORIGINS: `${modelEndpoint},${webhookOrigin}`,
     LOG_LEVEL: "silent",
+    ...options,
   });
   let db = pool(config.databaseUrl);
   let api: FastifyInstance | undefined;
-  let created = false;
   t.after(async () => {
     try {
       await api?.close();
     } finally {
-      try {
-        if (created) await db.query(`DROP SCHEMA "${schema}" CASCADE`);
-      } finally {
-        await db.end();
-      }
+      await fixture.close(db);
     }
   });
-  await db.query(`CREATE SCHEMA "${schema}"`);
-  created = true;
-
   async function open(keys = config.keys) {
-    const { rows } = await db.query<{ search_path: string }>("SHOW search_path");
-    assert.equal(rows[0].search_path, schema);
-    await migrate(db);
+    await fixture.prepare(db);
     const server = await createApplication({ ...config, keys }, db);
     api = server.api;
     server.app.providers = {
@@ -132,7 +118,12 @@ export async function setup(t: TestContext, http: typeof fetch = noNetwork) {
       },
       async disconnect() {},
     };
-    return { ...server, alice: client(api, "alice"), bob: client(api, "bob"), admin: client(api, "admin") };
+    return {
+      ...server,
+      alice: client(api, "alice", config.basePath),
+      bob: client(api, "bob", config.basePath),
+      admin: client(api, "admin", config.basePath),
+    };
   }
 
   async function restart(keys?: Buffer[]) {

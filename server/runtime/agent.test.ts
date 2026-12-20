@@ -11,7 +11,9 @@ import {
   type ToolGrant,
 } from "../../shared/index.js";
 import type { App, ModelCall, ModelRequest, ModelResponse, ResolvedConnection, RunContext } from "../core.js";
+import { pool } from "../db.js";
 import { AppError, forbidden, ModelFailure, Suspension } from "../errors.js";
+import { migrate } from "../migrate.js";
 import { compact } from "./budget.js";
 import { runAgent } from "./index.js";
 
@@ -39,6 +41,24 @@ const delegateCall = (agentId: string, prompt = "Task"): ModelCall => ({
   id: "delegate",
   name: "agent.delegate",
   input: { agentId, prompt },
+});
+const searchGrants: ToolGrant[] = [
+  { name: "search.azure", connectionId: providerId, mode: "allow" },
+  { name: "search.searxng", mode: "allow" },
+  { name: "search.brave", mode: "allow" },
+];
+const searches: ToolDefinition[] = searchGrants.map(({ name, connectionId }) => ({
+  name,
+  connectionId,
+  description: "Search public information",
+  effect: "communicate",
+  inputSchema: { type: "object" },
+  outputSchema: {},
+}));
+const searchCall = (name: string, id = "search"): ModelCall => ({
+  id,
+  name,
+  input: { query: "public news" },
 });
 
 function answer(request: ModelRequest, text: string, calls: ModelCall[] = []): ModelResponse {
@@ -94,6 +114,7 @@ function fixture(config: Partial<AgentInput> = {}) {
     updatedAt: "",
   };
   const app = {
+    config: {},
     db: {
       async query(sql: string, args: unknown[]) {
         assert.equal(args[0], ownerId);
@@ -255,6 +276,240 @@ test("job and agent choices win over defaults; a system default must still be an
   system.connection.visibility = "system";
   await runAgent(system.ctx, system.step);
   assert.equal(system.requests[0].model, "system");
+});
+
+test("a managed Azure default is private to the authorized owner and never overrides a configured model", async () => {
+  const f = fixture();
+  f.app.config.azure = {
+    config: { endpoint: "https://azure.example.test", defaultModel: "configured", memoryModel: "memory" },
+    apiKey: "synthetic-only",
+    users: ["owner"],
+  };
+  const managed = { ...f.connection, managed: true, config: { defaultModel: "authorized" } };
+  const visible: ResolvedConnection[] = [
+    { ...managed, id: randomUUID(), ownerId: randomUUID() },
+    { ...managed, id: randomUUID(), managed: false },
+  ];
+  f.app.connections.list = async (actor, kind) => {
+    assert.equal(actor, ownerId);
+    assert.equal(kind, "azure");
+    return visible;
+  };
+  delete f.settings.model;
+  await assert.rejects(runAgent(f.ctx, f.step), /Select an AI provider/);
+  assert.equal(f.requests.length, 0);
+  visible.push(managed);
+  await runAgent(f.ctx, f.step);
+  assert.equal(f.requests[0].model, "authorized");
+  assert.equal(f.requests[0].connection.id, managed.id);
+  f.connection.visibility = "system";
+  f.platform.model = { providerId, model: "platform" };
+  await runAgent({ ...f.ctx, key: "next" }, f.step);
+  assert.equal(f.requests[1].model, "platform");
+});
+
+test("prompt search selection only narrows explicit communication grants, independent of catalog order", async () => {
+  for (const [selection, grants, expected] of [
+    [undefined, searchGrants, "search.brave"],
+    [undefined, searchGrants.slice(0, 2), "search.searxng"],
+    [undefined, searchGrants.slice(0, 1), "search.azure"],
+    ["searxng", searchGrants, "search.searxng"],
+    ["azure", searchGrants, "search.azure"],
+    ["off", searchGrants, undefined],
+    ["brave", searchGrants.slice(0, 2), undefined],
+    ["brave", [{ name: "search.brave", mode: "read" }], undefined],
+    ["brave", [{ name: "search.brave", mode: "deny" }], undefined],
+    ["brave", [searchGrants[2], { name: "search.brave", mode: "deny" }], undefined],
+  ] as const) {
+    const f = fixture({ tools: [...grants] });
+    f.step.webSearch = selection;
+    f.app.tools.discover = async () => searches;
+    await runAgent(f.ctx, f.step);
+    assert.deepEqual(
+      f.requests[0].tools.map((t) => t.name),
+      expected ? [expected] : [],
+    );
+  }
+  const f = fixture({ tools: searchGrants });
+  f.step.webSearch = "azure";
+  f.step.model = { providerId: randomUUID(), model: "other" };
+  f.app.tools.discover = async () => searches;
+  f.app.providers.generate = async (_, request) => {
+    assert.deepEqual(request.tools, []);
+    return answer(request, "", [searchCall("search.azure")]);
+  };
+  await assert.rejects(runAgent(f.ctx, f.step), { code: "forbidden" });
+});
+
+test("a skill requiring Web IQ cannot start on an incompatible primary or fallback model", async () => {
+  for (const primary of ["chat", "compatible"]) {
+    const f = fixture({
+      skillIds: [skillId],
+      tools: [searchGrants[0]],
+      model: { providerId, model: primary },
+      fallback: { providerId, model: "chat" },
+    });
+    f.skills.push({
+      id: skillId,
+      version: 1,
+      config: { name: "Forecast", instructions: "Look up public data.", tools: ["search.azure"] },
+    });
+    f.app.tools.discover = async () => [{ ...searches[0], supportedModels: ["compatible"] }];
+    const attempted: string[] = [];
+    f.app.providers.generate = async (_, request) => {
+      attempted.push(request.model);
+      throw new AppError(503, "unavailable", "Try later");
+    };
+    await assert.rejects(runAgent(f.ctx, f.step), /not granted/);
+    assert.deepEqual(attempted, primary === "chat" ? [] : ["compatible"]);
+  }
+});
+
+test("the next turn keeps the consumed search schema for history only", async () => {
+  const f = fixture({ tools: [searchGrants[2], allowed] });
+  f.app.tools.discover = async () => [...searches, echo];
+  f.app.tools.invoke = async () => ({ results: [] });
+  f.app.providers.generate = async (_, request) => {
+    if (request.messages.at(-1)?.role !== "tool") return answer(request, "", [searchCall("search.brave")]);
+    assert.deepEqual(
+      request.tools.map((tool) => tool.name),
+      [echo.name],
+    );
+    assert.deepEqual(
+      request.historyTools?.map((tool) => tool.name),
+      ["search.brave"],
+    );
+    return answer(request, "Done");
+  };
+  assert.equal(await runAgent(f.ctx, f.step), "Done");
+});
+
+test("an approved Web IQ call uses the active model and charges tokens once, not a second call or turn", async () => {
+  const fallback = { providerId, model: "backup" };
+  const f = fixture({
+    tools: [{ ...searchGrants[0], mode: "ask" }],
+    maxTurns: 2,
+    maxToolCalls: 1,
+    maxTokens: 2000,
+    fallback,
+  });
+  f.app.tools.discover = async () => searches;
+  const attempts: string[] = [];
+  f.ctx.approve = async () => {
+    if (attempts.length === 1) throw new Suspension(new Date(), "approval");
+  };
+  f.app.tools.invoke = async (ctx, proposal) => {
+    attempts.push(ctx.key);
+    assert.deepEqual(ctx.activeModel, fallback);
+    assert.equal(proposal.connectionId, providerId);
+    assert.ok(proposal.approval && ctx.modelBudget);
+    assert.equal(ctx.modelBudget.tokens, 1910);
+    await ctx.approve(ctx.key, proposal.name, proposal.input);
+    await ctx.modelBudget.charge({
+      ...fallback,
+      inputTokens: 300,
+      outputTokens: 200,
+      cost: 0.02,
+      toolCalls: 1,
+      durationMs: 10,
+    });
+    return { results: [] };
+  };
+  f.app.providers.generate = async (_, request) => {
+    if (request.model !== fallback.model) throw new AppError(503, "unavailable", "Retry");
+    if (request.messages.at(-1)?.role !== "tool") return answer(request, "", [searchCall("search.azure")]);
+    assert.ok(request.maxTokens < 1410);
+    return answer(request, "Summary");
+  };
+  await assert.rejects(runAgent(f.ctx, f.step), Suspension);
+  assert.equal(await runAgent(f.ctx, f.step), "Summary");
+  assert.equal(await runAgent(f.ctx, f.step), "Summary");
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  assert.equal(f.usage.length, 3);
+  assert.deepEqual(f.usage[1].slice(3), [providerId, "backup", 300, 200, null, 0.02, null, 0, 10]);
+});
+
+test("a billed search failure spends the remaining allowance even if the usage insert is interrupted", async () => {
+  for (const interrupted of [false, true]) {
+    const f = fixture({ tools: [searchGrants[0]], maxTokens: 1000 });
+    f.app.tools.discover = async () => searches;
+    f.app.providers.generate = async (_, request) => answer(request, "", [searchCall("search.azure")]);
+    let attempts = 0;
+    f.app.tools.invoke = async ({ modelBudget }) => {
+      assert.ok(modelBudget);
+      attempts++;
+      f.interrupted.usage = interrupted;
+      await modelBudget.charge({
+        ...userModel,
+        inputTokens: modelBudget.tokens - 20,
+        outputTokens: 20,
+        toolCalls: 0,
+        durationMs: 10,
+      });
+      throw new AppError(422, "search_failed", "Search failed");
+    };
+    await assert.rejects(runAgent(f.ctx, f.step), {
+      code: interrupted ? "database_unavailable" : "search_failed",
+    });
+    f.interrupted.usage = false;
+    await assert.rejects(runAgent(f.ctx, f.step), { code: "budget_exhausted" });
+    assert.equal(attempts, 1);
+    assert.equal(f.usage.length, 2);
+    assert.deepEqual(f.usage[1].slice(5, 7), [890, 20]);
+  }
+});
+
+test("delegates inherit prompt restrictions and spend the same single search slot across retries", async () => {
+  const child = randomUUID();
+  const f = fixture({ tools: searchGrants, delegates: [child] });
+  f.step.webSearch = "searxng";
+  f.agents.set(child, {
+    id: child,
+    version: 1,
+    config: agentSchema.parse({ name: "Delegate", instructions: "Help", tools: searchGrants }),
+  });
+  f.app.tools.discover = async () => searches;
+  let invoked = 0;
+  f.app.tools.invoke = async (_, proposal) => {
+    assert.equal(proposal.name, "search.searxng");
+    invoked++;
+    return { results: [] };
+  };
+  let stage = 0;
+  f.app.providers.generate = async (_, request) => {
+    const offered = request.tools.map((t) => t.name);
+    if (++stage === 1) return answer(request, "", [delegateCall(child)]);
+    if (stage === 2) {
+      assert.deepEqual(offered, ["search.searxng"]);
+      return answer(request, "", [searchCall("search.searxng")]);
+    }
+    assert.ok(!offered.some((name) => name.startsWith("search.")));
+    if (stage === 3) return answer(request, "Delegate result");
+    if (stage === 4) throw new AppError(503, "unavailable", "Retry");
+    return answer(request, "", [searchCall("search.searxng")]);
+  };
+  await assert.rejects(runAgent(f.ctx, f.step), { code: "unavailable" });
+  await assert.rejects(runAgent(f.ctx, f.step), { code: "budget_exhausted" });
+  assert.equal(invoked, 1);
+});
+
+test("multiple searches in a single proposal are rejected before dispatch; quota never switches providers", async () => {
+  const f = fixture({ tools: searchGrants });
+  f.app.tools.discover = async () => searches;
+  f.app.providers.generate = async (_, request) =>
+    answer(request, "", [searchCall("search.brave", "first"), searchCall("search.brave", "second")]);
+  await assert.rejects(runAgent(f.ctx, f.step), { code: "budget_exhausted" });
+  const limited = fixture({ tools: searchGrants });
+  limited.app.tools.discover = async () => searches;
+  limited.app.providers.generate = async (_, request) => answer(request, "", [searchCall("search.brave")]);
+  const attempts: string[] = [];
+  limited.app.tools.invoke = async (_, proposal) => {
+    attempts.push(proposal.name);
+    throw new AppError(429, "quota", "Quota reached");
+  };
+  await assert.rejects(runAgent(limited.ctx, limited.step), { code: "quota" });
+  assert.deepEqual(attempts, ["search.brave"]);
 });
 
 test("a chat override pins the selected provider even if the agent has a fallback", async () => {
@@ -576,6 +831,59 @@ test("an explicitly delegated agent cannot expand tool authority, memory access 
   assert.equal(await runAgent(f.ctx, f.step), "All done");
   assert.equal(f.memory.length, 0);
   assert.equal(new Set(f.usage.map((row) => row[2])).size, 3);
+});
+
+test("SQLite loads assigned skills and only enabled, owned delegates; replay does not rebill turns", async (t) => {
+  const child = randomUUID();
+  const disabled = randomUUID();
+  const foreign = randomUUID();
+  const other = randomUUID();
+  const f = fixture({ skillIds: [skillId], delegates: [foreign, child, disabled] });
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  f.app.db = db;
+  await migrate(db);
+  await db.query(
+    `INSERT INTO users (id,uid,name,settings) VALUES ($1,'owner','Owner',$2),($3,'other','Other','{}')`,
+    [ownerId, f.settings, other],
+  );
+  const config = agentSchema.parse({ name: "Child", instructions: "Assist" });
+  for (const row of [
+    [agentId, ownerId, f.agent.config],
+    [child, ownerId, config],
+    [disabled, ownerId, { ...config, enabled: false }],
+    [foreign, other, config],
+  ]) {
+    await db.query("INSERT INTO agents (id,owner_id,config) VALUES ($1,$2,$3)", row);
+  }
+  await db.query("INSERT INTO skills (id,owner_id,config) VALUES ($1,$2,$3)", [
+    skillId,
+    ownerId,
+    { name: "Report", instructions: "Report clearly." },
+  ]);
+  await db.query("INSERT INTO executions (id,owner_id,spec,source) VALUES ($1,$2,$3,'manual')", [
+    f.ctx.run.id,
+    ownerId,
+    f.ctx.run.spec,
+  ]);
+  let requests = 0;
+  f.app.providers.generate = async (_, request) => {
+    if (++requests === 1) {
+      assert.match(request.messages[0].content, /Report clearly/);
+      const offered = JSON.stringify(request.tools);
+      assert.ok(offered.includes(child) && !offered.includes(disabled) && !offered.includes(foreign));
+      return answer(request, "", [delegateCall(child)]);
+    }
+    return answer(request, requests === 2 ? "Child answer" : "Done");
+  };
+  assert.equal(await runAgent(f.ctx, f.step), "Done");
+  assert.equal(await runAgent(f.ctx, f.step), "Done");
+  assert.equal(requests, 3);
+  const usage = await db.query("SELECT key FROM usage_records WHERE owner_id=$1 AND execution_id=$2", [
+    ownerId,
+    f.ctx.run.id,
+  ]);
+  assert.equal(usage.rowCount, 3);
 });
 
 test("delegate grants may narrow explicit child access but cannot turn read permission into communication", async () => {

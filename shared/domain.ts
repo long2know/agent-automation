@@ -62,6 +62,23 @@ export const pageSchema = z.object({
 });
 export const connectionKind = z.enum(["azure", "copilot", "mcp", "strava", "endurain", "webhook"]);
 export type ConnectionKind = z.infer<typeof connectionKind>;
+export const azureApiMode = z.enum(["auto", "responses", "chat-completions", "chat-only"]);
+export type AzureApiMode = z.infer<typeof azureApiMode>;
+export const webSearch = z.enum(["off", "brave", "searxng", "azure"]);
+export type WebSearch = z.infer<typeof webSearch>;
+export interface WebSearchResult {
+  provider: Exclude<WebSearch, "off">;
+  query: string;
+  results: { title: string; url: string; snippet: string }[];
+  summary?: string;
+  requests?: number;
+}
+export interface AzureCredit {
+  monthlyUsd: number;
+  usedUsd: number;
+  remainingUsd: number;
+  checkedAt: string;
+}
 export const azureModelSchema = z.strictObject({
   id: name,
   tools: z.boolean().default(true),
@@ -85,12 +102,14 @@ export interface ModelInfo {
 export const connectionConfig = z.strictObject({
   endpoint: z.url().max(2048).optional(),
   auth: z.enum(["key", "entra", "device", "oauth", "bearer", "none", "export"]).optional(),
+  apiMode: azureApiMode.optional(),
   apiVersion: z
     .string()
     .regex(/^[a-z0-9.-]{1,50}$/i)
     .optional(),
   deployments: z.array(azureModelSchema).max(100).optional(),
   defaultModel: name.optional(),
+  memoryModel: name.optional(),
   enabledTools: z.array(name).max(200).optional(),
   accountId: name.optional(),
 });
@@ -107,6 +126,7 @@ export const connectionSchema = z.strictObject({
 });
 export type ConnectionInput = z.infer<typeof connectionSchema>;
 export interface Connection extends Resource, Omit<ConnectionInput, "credentials"> {
+  managed?: boolean;
   status: "unverified" | "connected" | "authorization" | "error" | "disconnecting" | "disconnected";
   lastSuccess: string | null;
 }
@@ -130,6 +150,7 @@ export interface ToolDefinition {
   outputSchema: Fields;
   connectionKind?: ConnectionKind;
   connectionId?: string;
+  supportedModels?: string[];
   agentAllowed?: boolean;
   /** A positive count preserves structured output for downstream steps but fails the overall run. */
   failureCountField?: string;

@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import helmet from "@fastify/helmet";
 import multipart from "@fastify/multipart";
 import serveStatic from "@fastify/static";
 import Fastify, { LogController } from "fastify";
-import type { Pool } from "pg";
 import { ZodError } from "zod";
 import { platformSchema } from "../shared/index.js";
 import { protect } from "./auth.js";
 import { registerConnectionRoutes } from "./connections.js";
-import type { Config } from "./core.js";
+import type { Config, Database } from "./core.js";
+import { registerCreditRoutes } from "./credit.js";
 import { registerDefinitions } from "./definitions.js";
 import { AppError, invalid } from "./errors.js";
 import { registerFitnessRoutes } from "./fitness/index.js";
@@ -22,6 +22,7 @@ import { registerChatRoutes } from "./runtime/index.js";
 import { registerAutomationRoutes } from "./scheduler/index.js";
 import { services } from "./services.js";
 import { registerToolRoutes } from "./tools/index.js";
+import { workerReady } from "./worker.js";
 import { registerApprovalRoutes } from "./workflow/index.js";
 
 function httpError(error: unknown): AppError {
@@ -58,8 +59,9 @@ function httpError(error: unknown): AppError {
   return new AppError(500, "internal", "An internal error occurred");
 }
 
-export async function createApplication(config: Config, db?: Pool) {
+export async function createApplication(config: Config, db?: Database, workerId?: string) {
   const app = services(config, db);
+  const mount = config.basePath ?? "";
   const api = Fastify({
     loggerInstance: app.log,
     logController: new LogController({ disableRequestLogging: true }),
@@ -80,7 +82,7 @@ export async function createApplication(config: Config, db?: Pool) {
     for (const stream of streams) stream.end();
   });
   api.addHook("onResponse", async (request, reply) => {
-    if (request.routeOptions.url?.startsWith("/api/")) {
+    if (request.routeOptions.url?.startsWith(`${mount}/api/`)) {
       request.log.info(
         {
           route: request.routeOptions.url,
@@ -121,37 +123,55 @@ export async function createApplication(config: Config, db?: Pool) {
     if (rows.length !== 1 || !platformSchema.safeParse(rows[0].settings).success) {
       throw new AppError(503, "not_ready", "Platform configuration is unavailable");
     }
+    if (workerId && !(await workerReady(app, workerId)))
+      throw new AppError(503, "not_ready", "The worker is unavailable");
     return { status: "ready" };
   });
-  await api.register(async (routes) => {
-    protect(routes, app);
-    for (const register of [
-      registerPlatformRoutes,
-      registerConnectionRoutes,
-      registerDefinitions,
-      registerHistory,
-      registerProviderRoutes,
-      registerChatRoutes,
-      registerAutomationRoutes,
-      registerApprovalRoutes,
-      registerToolRoutes,
-      registerFitnessRoutes,
-      registerNotificationRoutes,
-    ]) {
-      register(routes, app);
-    }
-  });
+  await api.register(
+    async (routes) => {
+      protect(routes, app);
+      for (const register of [
+        registerPlatformRoutes,
+        registerConnectionRoutes,
+        registerCreditRoutes,
+        registerDefinitions,
+        registerHistory,
+        registerProviderRoutes,
+        registerChatRoutes,
+        registerAutomationRoutes,
+        registerApprovalRoutes,
+        registerToolRoutes,
+        registerFitnessRoutes,
+        registerNotificationRoutes,
+      ]) {
+        register(routes, app);
+      }
+    },
+    { prefix: mount },
+  );
   const root = resolve("dist/web");
-  const assets = existsSync(resolve(root, "index.html"));
-  if (assets) await api.register(serveStatic, { root });
+  const index = resolve(root, "index.html");
+  const html = existsSync(index)
+    ? readFileSync(index, "utf8").replace('<base href="/"', `<base href="${mount}/"`)
+    : undefined;
+  if (html) {
+    await api.register(serveStatic, { root, prefix: `${mount}/`, index: false });
+    api.get(`${mount}/`, async (_, reply) => reply.type("text/html").send(html));
+    api.get(`${mount}/index.html`, async (_, reply) => reply.type("text/html").send(html));
+    if (mount)
+      api.get(mount, async (request, reply) =>
+        reply.redirect(`${mount}/${request.url.slice(mount.length)}`, 308),
+      );
+  }
   api.setNotFoundHandler((request, reply) => {
     if (
-      assets &&
+      html &&
       request.method === "GET" &&
-      !request.url.startsWith("/api/") &&
+      request.url.startsWith(`${mount}/`) &&
+      !request.url.startsWith(`${mount}/api/`) &&
       request.headers.accept?.includes("text/html")
     ) {
-      return reply.sendFile("index.html");
+      return reply.type("text/html").send(html);
     }
     return reply
       .code(404)

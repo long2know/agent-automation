@@ -1,13 +1,23 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AgentStep, ToolGrant } from "../../shared/index.js";
+import type { AgentStep, ModelRef, WebSearch } from "../../shared/index.js";
 import type { RunContext, ToolCall } from "../core.js";
 import { AppError, conflict, forbidden, invalid, Suspension } from "../errors.js";
 import { assertSafeData } from "../tools/validation.js";
-import { type Budget, budgetFor, exhausted, recordUsage, remaining, toolText } from "./budget.js";
+import {
+  type Budget,
+  budgetFor,
+  exhausted,
+  recordUsage,
+  remaining,
+  searchBudget,
+  toolText,
+} from "./budget.js";
 import { finishSession, openSession } from "./chat.js";
-import { delegate, delegateInput, discover } from "./policy.js";
+import { delegate, delegateInput, discover, isSearch } from "./policy.js";
 import { assertCurrent, instructions, loadProfile, type Profile, parseOutput } from "./profile.js";
 import { type Checkpoint, checkpoint, completeTurn, generate } from "./turn.js";
+
+type Policy = Awaited<ReturnType<typeof discover>>;
 
 function versions(profile: Profile) {
   return {
@@ -55,12 +65,18 @@ async function initialize(
   };
 }
 
-async function askDelegate(ctx: RunContext, call: ToolCall, lineage: Profile[], budget: Budget) {
+async function askDelegate(
+  ctx: RunContext,
+  call: ToolCall,
+  lineage: Profile[],
+  budget: Budget,
+  webSearch: WebSearch,
+) {
   const { agentId, prompt } = delegateInput.parse(call.input);
   if (lineage.some((profile) => profile.id === agentId || !profile.agent.delegates.includes(agentId))) {
     throw forbidden();
   }
-  const step: AgentStep = { kind: "agent", id: "delegate", agentId, prompt, session: "fresh" };
+  const step: AgentStep = { kind: "agent", id: "delegate", agentId, prompt, session: "fresh", webSearch };
   const child = await loadProfile(ctx, step);
   if (!child.model) throw invalid("Select an AI provider and model for the delegated agent");
   if (call.approval) {
@@ -71,6 +87,7 @@ async function askDelegate(ctx: RunContext, call: ToolCall, lineage: Profile[], 
       ...versions(child),
       model: child.model,
       fallback: child.fallback ?? null,
+      ...(webSearch !== "off" && { webSearch }),
       parents: lineage.map(versions),
     });
   }
@@ -84,10 +101,11 @@ async function dispatch(
   call: ToolCall,
   lineage: Profile[],
   budget: Budget,
-  grants: ToolGrant[],
+  policy: Policy,
+  model: ModelRef,
 ) {
   await assertCurrent(ctx, lineage);
-  if (call.name === delegate) return askDelegate(ctx, call, lineage, budget);
+  if (call.name === delegate) return askDelegate(ctx, call, lineage, budget, policy.webSearch);
   const guarded: RunContext = {
     ...ctx,
     async approve(...args) {
@@ -95,7 +113,11 @@ async function dispatch(
       await assertCurrent(ctx, lineage);
     },
   };
-  return ctx.app.tools.invoke(guarded, call, grants);
+  if (isSearch(call.name)) {
+    guarded.activeModel = { ...model };
+    guarded.modelBudget = await searchBudget(ctx, budget, model);
+  }
+  return ctx.app.tools.invoke(guarded, call, policy.grants);
 }
 
 async function loop(
@@ -104,7 +126,7 @@ async function loop(
   profile: Profile,
   parents: Profile[],
   budget: Budget,
-  policy: Awaited<ReturnType<typeof discover>>,
+  policy: Policy,
   state: Checkpoint,
   save: () => Promise<void>,
 ): Promise<unknown> {
@@ -130,14 +152,15 @@ async function loop(
     }
     if (left.turns < 1) throw exhausted("turn");
     if (!left.tokens) throw exhausted("token");
-    const calls = pending.calls.map(policy.bind);
+    const calls = pending.calls.map((call) => policy.bind(call, state.model));
+    if (calls.filter((call) => isSearch(call.name)).length > 1) throw exhausted("web search");
     for (let index = pending.results.length; index < calls.length; index++) {
       ctx.signal.throwIfAborted();
       const available = remaining(budget);
       if (available.turns < 1) throw exhausted("turn");
       if (available.tokens < 1) throw exhausted("token");
       const child = { ...ctx, key: `${turn}:call:${index}` };
-      const result = await dispatch(child, calls[index], lineage, budget, policy.grants);
+      const result = await dispatch(child, calls[index], lineage, budget, policy, state.model);
       ctx.signal.throwIfAborted();
       pending.results.push({ role: "tool", callId: pending.calls[index].id, content: toolText(result) });
       await save();
@@ -185,7 +208,7 @@ async function execute(
   signal.throwIfAborted();
   try {
     const budget = await budgetFor(active, profile, parentBudget);
-    const policy = await bounded(signal, () => discover(active, profile, parents));
+    const policy = await bounded(signal, () => discover(active, profile, parents, step.webSearch));
     signal.throwIfAborted();
     const state = restored ?? (await initialize(active, step, profile, parents));
     const save = async () => {

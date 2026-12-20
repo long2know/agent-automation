@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   root: "web",
+  base: "./",
   plugins: [react()],
   server: {
     host: "127.0.0.1",

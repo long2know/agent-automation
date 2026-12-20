@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { type Activity, activitySchema, type SyncInput, syncSchema } from "../../shared/index.js";
 import type { App, Db, ResolvedConnection, RunContext } from "../core.js";
+import { sql } from "../db.js";
 import { AppError, invalid, notFound } from "../errors.js";
 import type { Accounts } from "./identifiers.js";
 import { checkSource, getStrava, listStrava } from "./strava.js";
@@ -59,14 +60,19 @@ export function activityFilter(options: Filters, bounds: Bounds) {
 
 // A staged original may expire after an import. Retain discoverability of the owner's
 // saved metadata without retaining location files or counting multiple destinations twice.
-const exportedActivities = `
-  SELECT DISTINCT ON (strava_id) strava_id,activity FROM (
-    SELECT strava_id,activity,0 AS priority,created_at AS saved FROM activity_files
-    WHERE owner_id=$1 AND source_id=$2 AND expires_at>now()
-    UNION ALL
-    SELECT strava_id,activity - '_sync',1,updated_at FROM sync_records
-    WHERE owner_id=$1 AND source_id=$2 AND activity IS NOT NULL
-  ) AS exports ORDER BY strava_id,priority,saved DESC`;
+function exportedActivities(db: Db) {
+  const metadata = sql(db, "activity - '_sync'", "json_remove(activity,'$._sync')");
+  return `SELECT ${sql(db, "activity", 'activity AS "json:activity"')} FROM (
+    SELECT strava_id,activity,row_number() OVER (PARTITION BY strava_id ORDER BY priority,saved DESC) AS rn
+    FROM (
+      SELECT strava_id,activity,0 AS priority,created_at AS saved FROM activity_files
+      WHERE owner_id=$1 AND source_id=$2 AND expires_at>now()
+      UNION ALL
+      SELECT strava_id,${metadata},1,updated_at FROM sync_records
+      WHERE owner_id=$1 AND source_id=$2 AND activity IS NOT NULL
+    ) AS exports
+  ) AS ranked WHERE rn=1`;
+}
 
 async function exportPage(
   app: App,
@@ -75,11 +81,12 @@ async function exportPage(
   limit: number,
   offset: number,
 ) {
+  // Export metadata can use any ISO offset; compare instants, not the original strings.
+  const start = sql(app.db, "(activity->>'start')::timestamptz", "time_add(activity->>'start',0)");
   const { rows } = await app.db.query<{ activity: Activity }>(
-    `SELECT activity FROM (${exportedActivities}) a
-     WHERE ($3::timestamptz IS NULL OR (activity->>'start')::timestamptz >= $3)
-       AND ($4::timestamptz IS NULL OR (activity->>'start')::timestamptz < $4)
-     ORDER BY (activity->>'start')::timestamptz DESC,strava_id DESC LIMIT $5 OFFSET $6`,
+    `${exportedActivities(app.db)}
+     AND (${start} >= $3 OR $3 IS NULL) AND (${start} < $4 OR $4 IS NULL)
+     ORDER BY ${start} DESC,strava_id DESC LIMIT $5 OFFSET $6`,
     [
       source.ownerId,
       source.id,
@@ -102,7 +109,7 @@ export async function readSource(
   signal.throwIfAborted();
   if (source.config.auth === "oauth") return getStrava(app, source, stravaId, signal);
   const { rows } = await app.db.query<{ activity: Activity }>(
-    `SELECT activity FROM (${exportedActivities}) a WHERE strava_id=$3`,
+    `${exportedActivities(app.db)} AND strava_id=$3`,
     [source.ownerId, source.id, stravaId],
   );
   if (!rows[0]) throw notFound();
@@ -241,9 +248,13 @@ function cursorScope(scope: Accounts, options: SyncInput) {
 export async function incrementalRange(ctx: RunContext, scope: Accounts, options: SyncInput) {
   const bounds = dateRange(options);
   if (!options.incremental) return { bounds, incremental: false };
+  const automation = sql(
+    ctx.app.db,
+    "automation_id IS NOT DISTINCT FROM $2::uuid",
+    "coalesce(automation_id,'')=coalesce($2,'')",
+  );
   const { rows } = await ctx.app.db.query<{ watermark: Date }>(
-    `SELECT watermark FROM sync_cursors
-     WHERE owner_id=$1 AND automation_id IS NOT DISTINCT FROM $2::uuid AND scope=$3`,
+    `SELECT watermark FROM sync_cursors WHERE owner_id=$1 AND ${automation} AND scope=$3`,
     [scope.ownerId, ctx.run.automationId, cursorScope(scope, options)],
   );
   const watermark = rows[0]?.watermark;
@@ -262,8 +273,8 @@ export async function advanceCursor(
   if (!input.incremental) return;
   await db.query(
     `INSERT INTO sync_cursors (owner_id,automation_id,scope,watermark) VALUES ($1,$2,$3,$4)
-     ON CONFLICT (owner_id,automation_id,scope) DO UPDATE
+     ON CONFLICT${sql(db, " (owner_id,automation_id,scope)", "")} DO UPDATE
        SET watermark=greatest(sync_cursors.watermark,excluded.watermark),updated_at=now()`,
-    [scope.ownerId, ctx.run.automationId, cursorScope(scope, input), start],
+    [scope.ownerId, ctx.run.automationId, cursorScope(scope, input), new Date(start)],
   );
 }

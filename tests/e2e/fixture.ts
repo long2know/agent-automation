@@ -1,10 +1,10 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { test as base, expect, type Page } from "@playwright/test";
 import { createApplication } from "../../server/app.js";
 import { loadConfig } from "../../server/config.js";
 import { pool } from "../../server/db.js";
-import { migrate } from "../../server/migrate.js";
 import { runWorker } from "../../server/worker.js";
+import { testDatabase } from "../database.js";
 
 export const identity = {
   "X-Authentik-Uid": "synthetic-browser",
@@ -14,7 +14,7 @@ export const identity = {
 
 export async function create(page: Page, portal: string, path: string, data: object): Promise<string> {
   const response = await page.request.post(`${portal}/api/${path}`, {
-    headers: { ...identity, Origin: portal, "X-Agent-Automation": "1" },
+    headers: { ...identity, Origin: new URL(portal).origin, "X-Agent-Automation": "1" },
     data,
   });
   expect(response.ok(), `${path}: ${response.status()}`).toBeTruthy();
@@ -23,27 +23,30 @@ export async function create(page: Page, portal: string, path: string, data: obj
   return id;
 }
 
-export const test = base.extend<{ portal: string }>({
-  portal: async ({ page }, use) => {
-    const url = process.env.TEST_DATABASE_URL;
-    if (!url) throw new Error("Set TEST_DATABASE_URL to an isolated PostgreSQL database");
-    const connection = new URL(url);
-    const schema = `browser_${randomUUID().replaceAll("-", "")}`;
-    connection.searchParams.set("options", `-c timezone=UTC -c search_path=${schema}`);
+export const test = base.extend<{ portal: string; managedAzure: boolean }>({
+  managedAzure: [false, { option: true }],
+  portal: async ({ page, managedAzure }, use) => {
+    const fixture = await testDatabase();
     const config = loadConfig({
-      DATABASE_URL: connection.href,
+      ...fixture.env,
+      BASE_URL: process.env.TEST_BASE_URL || "/",
       PUBLIC_ORIGIN: "http://127.0.0.1",
       TRUSTED_PROXIES: "127.0.0.1",
       ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
       LOG_LEVEL: "silent",
       WORKER_CONCURRENCY: "1",
       ALLOWED_ORIGINS: "https://models.example.test",
+      ...(managedAzure && {
+        AZURE_RESOURCE_NAME: "fixture",
+        AZURE_OPENAI_API_KEY: "synthetic-api-key",
+        AZURE_OPENAI_DEPLOYMENT: "chat,small",
+        AZURE_OPENAI_API_MODE: "responses",
+        AZURE_OPENAI_DEFAULT_MODELS: "memory:small",
+      }),
     });
     const db = pool(config.databaseUrl);
-    await db.query(`CREATE SCHEMA "${schema}"`);
     try {
-      expect((await db.query("SHOW search_path")).rows[0].search_path).toBe(schema);
-      await migrate(db);
+      await fixture.prepare(db);
       const { api, app } = await createApplication(config, db);
       const controller = new AbortController();
       const errors: string[] = [];
@@ -70,12 +73,13 @@ export const test = base.extend<{ portal: string }>({
         },
         async disconnect() {},
       };
-      const worker = runWorker(app, schema, controller.signal);
+      const worker = runWorker(app, fixture.schema, controller.signal);
       try {
         const origin = await api.listen({ host: "127.0.0.1", port: 0 });
         config.publicOrigin = origin;
+        config.logoutUrl = `${origin}/outpost.goauthentik.io/sign_out`;
         await page.setExtraHTTPHeaders(identity);
-        await use(origin);
+        await use(`${origin}${config.basePath}`);
         expect(errors).toEqual([]);
       } finally {
         controller.abort();
@@ -83,8 +87,7 @@ export const test = base.extend<{ portal: string }>({
         await api.close();
       }
     } finally {
-      await db.query(`DROP SCHEMA "${schema}" CASCADE`);
-      await db.end();
+      await fixture.close(db);
     }
   },
 });

@@ -3,7 +3,8 @@ import { parse } from "lossless-json";
 import { z } from "zod";
 import { activitySchema } from "../../shared/index.js";
 import { lockConnections } from "../connections.js";
-import type { Db, ResolvedConnection } from "../core.js";
+import type { DbClient, ResolvedConnection } from "../core.js";
+import { isSqlite } from "../db.js";
 import { invalid } from "../errors.js";
 
 export const stravaId = activitySchema.shape.stravaId;
@@ -26,11 +27,16 @@ export interface Accounts {
   destinationAccount: string;
 }
 
-export async function lockAccounts(client: Db, scope: Accounts) {
-  await lockConnections(client, scope.ownerId, [scope.sourceId, scope.destinationId]);
+export async function lockIdentity(client: DbClient, ownerId: string, account: string, claim: string) {
+  if (isSqlite(client)) return;
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
-    JSON.stringify([scope.ownerId, scope.sourceAccount, scope.destinationAccount]),
+    JSON.stringify([ownerId, account, claim]),
   ]);
+}
+
+export async function lockAccounts(client: DbClient, scope: Accounts) {
+  await lockConnections(client, scope.ownerId, [scope.sourceId, scope.destinationId]);
+  await lockIdentity(client, scope.ownerId, scope.sourceAccount, scope.destinationAccount);
 }
 
 export function accounts(

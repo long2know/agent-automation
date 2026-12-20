@@ -7,6 +7,39 @@ Neither adapter chooses a fallback; an explicitly configured agent fallback is a
 
 ## Azure OpenAI
 
+### Operator configuration
+
+Use these optional `.env` settings with either Compose file:
+
+```dotenv
+AGENT_AUTOMATION_AZURE_OPENAI_ENDPOINT=https://resource.openai.azure.com
+AGENT_AUTOMATION_AZURE_OPENAI_API_KEY=
+AGENT_AUTOMATION_AZURE_OPENAI_DEPLOYMENT=team-chat,small
+AGENT_AUTOMATION_AZURE_OPENAI_DEFAULT_MODELS=chat:team-chat,memory:small
+AGENT_AUTOMATION_AZURE_OPENAI_API_MODE=responses
+AGENT_AUTOMATION_AZURE_OPENAI_API_VERSION=
+AGENT_AUTOMATION_AZURE_USERS=authentik:example-uid
+```
+
+Supply the key privately. `AGENT_AUTOMATION_AZURE_RESOURCE_NAME` can replace
+the endpoint for a standard `https://<resource>.openai.azure.com` resource.
+Each role defaults to the first listed deployment. The memory model is
+identified in the catalog; saved preferences are explicit, not automatically
+sent to a second model. The service does not run Agent Buddy's background
+memory extraction.
+
+By default only members of the configured admin group get a managed provider.
+An explicit comma-separated `AGENT_AUTOMATION_AZURE_USERS` list **replaces**
+that default. Use stable `authentik:<uid>` identifiers, not names or emails.
+At sign-in, each eligible user gets a private read-only connection. API keys
+are not copied to user records. Job, agent, personal and authorized system
+models take precedence over the managed chat default. A managed provider is
+not a fallback for an unavailable selected model. Remove access or change
+settings in the environment and recreate the service. Sign in again to refresh
+the catalog; workers recheck access before using the key.
+
+### Personal or shared connections
+
 1. Add the exact HTTPS resource **origin** (for example `https://resource.openai.azure.com`) to
    `ALLOWED_ORIGINS` for both API and worker. Use that origin as the connection endpoint.
 2. Select `key` and supply `credentials.apiKey`, or `entra` and supply **all three** of
@@ -35,11 +68,20 @@ Neither adapter chooses a fallback; an explicitly configured agent fallback is a
    returns only configured deployments; a successful test does not guarantee that a particular
    deployment, schema, or reasoning setting works.
 
-The adapter uses streaming [Chat Completions](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat).
+### API modes
+
+`auto` (environment default) selects Responses for deployment names in the
+`gpt-6` and `gpt-5.6` families and Chat Completions otherwise. For custom aliases,
+select the intended API explicitly. `responses` uses `/openai/v1/responses` with
+streaming, `store: false`, local history and function results. `chat-completions`
+uses streaming [Chat Completions](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat).
+`chat-only` disables tools. Existing connections without an API mode keep
+Chat Completions. The adapter does not switch protocols on failure.
+
 `v1` is the default; `preview` and dated versions (`YYYY-MM-DD` or `YYYY-MM-DD-preview`) are
-also accepted. Dated versions use the deployment-specific route. Use a compatible deployment
+also accepted. Dated versions apply to Chat Completions, not Responses. Use a compatible deployment
 and API version supporting `stream_options.include_usage` and `max_completion_tokens`.
-Responses-only models are not supported by this adapter. Output is capped at the smaller of
+Output is capped at the smaller of
 the remaining request budget and the configured deployment maximum.
 
 Tools use function schemas and stable wire names. Provider replies are proposals only;
@@ -50,6 +92,45 @@ the result locally. Set both `inputCostPerMillion` and `outputCostPerMillion` fo
 cost estimate in your chosen currency. It uses reported input and output totals and does
 not apply separate cache discounts. A disconnect removes the saved credential; rotate or
 revoke the underlying key or service principal in Azure.
+
+### Azure credit estimate
+
+Configure **all six** `AGENT_AUTOMATION_AZURE_CREDIT_` settings or leave them
+empty. `VIEWER` is a single `authentik:<uid>`; `MONTHLY_USD` is the monthly
+allowance. `SUBSCRIPTION_ID`, `TENANT_ID`, `CLIENT_ID` and `CLIENT_SECRET`
+belong to a separate Entra service principal with **Cost Management Reader**
+on that subscription. Do not use the OpenAI key. Only the viewer sees the
+credit ring or can call `/api/azure/credit`, including when a result is cached.
+The estimate subtracts subscription-wide billing-month-to-date pre-tax USD costs
+from the allowance. Data can lag; successful estimates are cached for an hour.
+Missing or non-USD data is reported as unavailable, not zero. This is not an
+OpenAI-only cost, a live credit balance or a spending limit.
+
+### Web search
+
+In **Agents → Tool permissions**, grant one or more search operations. Prefer
+**Ask before execution** to review the exact query. In **Chat**, turn on **Web
+search** and choose a granted provider. New and reopened chats start with
+search off. An agent step can restrict search to
+one provider or turn it off. With no override, granted providers are considered
+in order: Brave, SearXNG, Azure Web IQ. Only one is selected; failure or quota
+exhaustion does not authorize a switch. The agent can decide not to search.
+
+- `search.brave`: set `AGENT_AUTOMATION_BRAVE_API_KEY`. The shared
+  `AGENT_AUTOMATION_BRAVE_MONTHLY_LIMIT` defaults to 1,000 attempts per UTC
+  month. Failed requests count and the counter survives restarts.
+- `search.searxng`: set `AGENT_AUTOMATION_SEARCH_ENDPOINT` to an operator-trusted
+  origin, e.g. `http://searxng:8080`, and enable the instance's JSON format.
+- `search.azure`: bind the grant to the **same Azure connection** as the
+  tool-enabled Responses deployment. For aliases set API mode `responses`.
+  The separate hosted `web_search` request sends the short query, not the
+  conversation. It can incur additional Azure Web IQ charges beyond model
+  tokens. Confirm availability, billing and data-processing terms before use.
+
+Use public queries only. Results are untrusted external data; inspect links
+before acting on them. A prompt and its delegates share one search allowance.
+Set `AGENT_AUTOMATION_SEARCH_ENABLED=false` to disable all search connectors.
+The global search box still searches local application records.
 
 ## GitHub Copilot
 

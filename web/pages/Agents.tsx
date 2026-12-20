@@ -96,6 +96,7 @@ function Routing({ form }: { form: AgentForm }) {
     >
       <ModelPicker
         value={model}
+        inherited={user.settings.model}
         reasoning={reasoning}
         onChange={(value) => {
           setValue("model", value);

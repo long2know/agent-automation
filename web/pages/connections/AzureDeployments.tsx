@@ -1,9 +1,9 @@
-import { Button, Checkbox, Input, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, Checkbox, Input, makeStyles, Select, tokens } from "@fluentui/react-components";
 import { AddRegular, DeleteRegular } from "@fluentui/react-icons";
 import { Controller, useFieldArray } from "react-hook-form";
-import { reasoning } from "../../../shared/index.js";
+import { azureApiMode, reasoning } from "../../../shared/index.js";
 import { ErrorState, FormField, Panel, useUiStyles } from "../../ui";
-import { deployment, type EditorForm } from "./config";
+import { azureModes, deployment, type EditorForm } from "./config";
 
 const useStyles = makeStyles({
   rates: {
@@ -21,6 +21,7 @@ export function AzureDeployments({ form }: { form: EditorForm }) {
   const styles = useStyles();
   const { control, register, formState } = form;
   const errors = formState.errors.config;
+  const chatOnly = form.watch("config.apiMode") === "chat-only";
   const { fields, append, remove } = useFieldArray({
     control,
     name: "config.deployments",
@@ -29,9 +30,28 @@ export function AzureDeployments({ form }: { form: EditorForm }) {
 
   return (
     <>
+      <Controller
+        name="config.apiMode"
+        control={control}
+        render={({ field }) => (
+          <FormField
+            label="API mode"
+            hint="Automatic chooses by deployment name. Azure Web IQ requires a tool-enabled Responses deployment."
+            error={errors?.apiMode?.message}
+          >
+            <Select {...field} value={field.value ?? "chat-completions"}>
+              {azureApiMode.options.map((mode) => (
+                <option key={mode} value={mode}>
+                  {azureModes[mode]}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+        )}
+      />
       <FormField
         label="API version"
-        hint="Use v1, preview or a dated version, such as YYYY-MM-DD-preview."
+        hint="Use v1, preview or a dated version such as YYYY-MM-DD-preview. Responses always uses v1."
         error={errors?.apiVersion?.message}
       >
         <Input
@@ -77,7 +97,8 @@ export function AzureDeployments({ form }: { form: EditorForm }) {
                   render={({ field }) => (
                     <Checkbox
                       label={name === "tools" ? "Tool calling" : "Structured output"}
-                      checked={field.value === true}
+                      disabled={name === "tools" && chatOnly}
+                      checked={field.value === true && (name !== "tools" || !chatOnly)}
                       onChange={(_, data) => field.onChange(data.checked === true)}
                     />
                   )}

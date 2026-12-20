@@ -2,6 +2,7 @@ import {
   Avatar,
   Badge,
   Body1Strong,
+  Button,
   Caption1,
   Input,
   makeStyles,
@@ -35,7 +36,7 @@ const preferences = settingsSchema.refine(
 );
 
 export default function Settings() {
-  const { user } = useSession();
+  const { user, logoutUrl } = useSession();
   const ui = useUiStyles();
   const styles = useStyles();
   const zoneList = useId();
@@ -55,7 +56,17 @@ export default function Settings() {
 
   return (
     <Page title="Settings" description="Manage your preferences for this account.">
-      <Panel title="Profile" description="Authentik manages your identity and role.">
+      <Panel
+        title="Profile"
+        description="Authentik manages your identity and role."
+        actions={
+          logoutUrl && (
+            <Button as="a" href={logoutUrl}>
+              Sign out
+            </Button>
+          )
+        }
+      >
         <div className={ui.row}>
           <Avatar size={48} name={user.name} color="brand" />
           <div className={styles.account}>

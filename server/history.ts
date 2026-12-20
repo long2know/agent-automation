@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { DateTime } from "luxon";
 import { z } from "zod";
 import {
   type Automation,
@@ -14,6 +15,7 @@ import {
   pageSchema,
 } from "../shared/index.js";
 import type { App, Register } from "./core.js";
+import { like, sql } from "./db.js";
 import { notFound } from "./errors.js";
 import { page, params } from "./pages.js";
 
@@ -53,7 +55,7 @@ async function detail(app: App, ownerId: string, runId: string): Promise<Executi
     app.db.query<ExecutionDetail["usage"][number]>(
       `
       SELECT id,provider_id AS "providerId",model,input_tokens AS "inputTokens",output_tokens AS "outputTokens",
-        cached_tokens AS "cachedTokens",cost::float8,limits,tool_calls AS "toolCalls",duration_ms AS "durationMs"
+        cached_tokens AS "cachedTokens",CAST(cost AS double precision) AS cost,limits,tool_calls AS "toolCalls",duration_ms AS "durationMs"
       FROM usage_records WHERE owner_id=$1 AND execution_id=$2 ORDER BY created_at`,
       args,
     ),
@@ -62,19 +64,18 @@ async function detail(app: App, ownerId: string, runId: string): Promise<Executi
 }
 
 async function events(app: App, ownerId: string, runId: string, after: string) {
-  const { rows } = await app.db.query<{ terminal: boolean; events: ExecutionEvent[] }>(
-    `
-    SELECT e.status IN ('succeeded','failed','cancelled') AS terminal,
-      COALESCE((SELECT json_agg(item) FROM (
-        SELECT v.id::text, v.execution_id AS "executionId",v.type,v.message,v.data,v.created_at AS "createdAt"
-        FROM execution_events v WHERE v.execution_id=e.id AND v.id>$3
-        ORDER BY v.id LIMIT $4
-      ) item),'[]') AS events
-    FROM executions e JOIN users u ON e.owner_id=u.id WHERE e.owner_id=$1 AND e.id=$2 AND u.enabled`,
+  const { rows } = await app.db.query<{ terminal: boolean } & (ExecutionEvent | { id: null })>(
+    `SELECT e.status IN ('succeeded','failed','cancelled') AS ${sql(app.db, "terminal", '"bool:terminal"')},
+      CAST(v.id AS text) AS id,v.execution_id AS "executionId",v.type,v.message,v.data,v.created_at AS "createdAt"
+    FROM executions e JOIN users u ON e.owner_id=u.id
+    LEFT JOIN execution_events v ON v.execution_id=e.id AND v.id>$3
+    WHERE e.owner_id=$1 AND e.id=$2 AND u.enabled ORDER BY v.id LIMIT $4`,
     [ownerId, runId, after, batchSize],
   );
   if (!rows[0]) throw notFound();
-  return rows[0];
+  const list: ExecutionEvent[] = [];
+  for (const { terminal: _terminal, ...event } of rows) if (event.id !== null) list.push(event);
+  return { terminal: rows[0].terminal, events: list };
 }
 
 async function* stream(
@@ -119,24 +120,33 @@ type Counts = Pick<
 >;
 
 async function dashboard(app: App, ownerId: string, timezone: string): Promise<Dashboard> {
+  const today = DateTime.now().setZone(timezone).startOf("day");
+  // Calendar days have different UTC durations across daylight-saving transitions.
+  const days = Array.from({ length: 14 }, (_, i) => {
+    const date = today.minus({ days: 13 - i });
+    return { day: date.toISODate(), start_at: date.toJSDate(), end_at: date.plus({ days: 1 }).toJSDate() };
+  });
+  const ranges = sql(
+    app.db,
+    "SELECT * FROM jsonb_to_recordset($2::jsonb) AS r(day text,start_at timestamptz,end_at timestamptz)",
+    "SELECT value->>'day' AS day,value->>'start_at' AS start_at,value->>'end_at' AS end_at FROM json_each($2)",
+  );
+  const tokens = `CASE WHEN count(*)=count(input_tokens) AND count(*)=count(output_tokens)
+    THEN CAST(sum(input_tokens)+sum(output_tokens) AS double precision) END`;
+  const cost = "CASE WHEN count(*)=count(cost) THEN CAST(sum(cost) AS double precision) END";
   const [counts, recent, upcoming, connections, workers, history, usage] = await Promise.all([
     app.db.query<Counts>(
-      `
-      WITH today AS (SELECT date_trunc('day', now(), $2) AS start)
-      SELECT
-        (SELECT count(*)::int FROM automations WHERE owner_id=$1 AND enabled) AS active,
-        count(*) FILTER (WHERE status='running')::int AS running,
-        count(*) FILTER (WHERE status='succeeded' AND finished_at >= (SELECT start FROM today))::int AS succeeded,
-        count(*) FILTER (WHERE status='failed' AND finished_at >= (SELECT start FROM today))::int AS failed,
-        (SELECT count(*)::int FROM approvals WHERE owner_id=$1 AND status='pending' AND expires_at>now()) AS pending,
-        (SELECT count(*)::int FROM sync_records WHERE owner_id=$1 AND lower(status)='completed') AS synchronized,
-        (SELECT CASE WHEN bool_and(input_tokens IS NOT NULL AND output_tokens IS NOT NULL)
-          THEN sum(input_tokens::bigint+output_tokens)::float8 END FROM usage_records
-          WHERE owner_id=$1 AND created_at >= (SELECT start FROM today)) AS tokens,
-        (SELECT CASE WHEN bool_and(cost IS NOT NULL) THEN sum(cost)::float8 END FROM usage_records
-          WHERE owner_id=$1 AND created_at >= (SELECT start FROM today)) AS cost
+      `SELECT
+        (SELECT CAST(count(*) AS int) FROM automations WHERE owner_id=$1 AND enabled) AS active,
+        CAST(count(*) FILTER (WHERE status='running') AS int) AS running,
+        CAST(count(*) FILTER (WHERE status='succeeded' AND finished_at >= $2) AS int) AS succeeded,
+        CAST(count(*) FILTER (WHERE status='failed' AND finished_at >= $2) AS int) AS failed,
+        (SELECT CAST(count(*) AS int) FROM approvals WHERE owner_id=$1 AND status='pending' AND expires_at>now()) AS pending,
+        (SELECT CAST(count(*) AS int) FROM sync_records WHERE owner_id=$1 AND lower(status)='completed') AS synchronized,
+        (SELECT ${tokens} FROM usage_records WHERE owner_id=$1 AND created_at >= $2) AS tokens,
+        (SELECT ${cost} FROM usage_records WHERE owner_id=$1 AND created_at >= $2) AS cost
       FROM executions WHERE owner_id=$1`,
-      [ownerId, timezone],
+      [ownerId, today.toJSDate()],
     ),
     app.db.query<Execution>(
       `SELECT ${runColumns} FROM executions WHERE owner_id=$1
@@ -152,23 +162,21 @@ async function dashboard(app: App, ownerId: string, timezone: string): Promise<D
     app.connections.list(ownerId),
     app.db.query<
       Dashboard["workers"][number]
-    >(`SELECT id,last_seen AS "lastSeen",last_seen>now()-interval '30 seconds' AS healthy
+    >(`SELECT id,last_seen AS "lastSeen",last_seen>${sql(app.db, "now()-interval '30 seconds' AS healthy", 'time_add(now(),-30000) AS "bool:healthy"')}
       FROM workers ORDER BY last_seen DESC LIMIT 10`),
     app.db.query<Dashboard["history"][number]>(
       `
-      WITH days AS (SELECT (now() AT TIME ZONE $2)::date-g AS day FROM generate_series(0,13) g)
-      SELECT d.day::text, count(*) FILTER (WHERE e.status='succeeded')::int AS succeeded,
-        count(*) FILTER (WHERE e.status='failed')::int AS failed FROM days d
-      LEFT JOIN executions e ON e.owner_id=$1 AND (e.finished_at AT TIME ZONE $2)::date=d.day
+      WITH days AS (${ranges})
+      SELECT d.day, CAST(count(*) FILTER (WHERE e.status='succeeded') AS int) AS succeeded,
+        CAST(count(*) FILTER (WHERE e.status='failed') AS int) AS failed FROM days d
+      LEFT JOIN executions e ON e.owner_id=$1 AND e.finished_at>=d.start_at AND e.finished_at<d.end_at
       GROUP BY d.day ORDER BY d.day`,
-      [ownerId, timezone],
+      [ownerId, JSON.stringify(days)],
     ),
     app.db.query<Dashboard["usage"][number]>(
       `
-      SELECT model,CASE WHEN bool_and(input_tokens IS NOT NULL AND output_tokens IS NOT NULL)
-        THEN sum(input_tokens::bigint+output_tokens)::float8 END AS tokens,
-        CASE WHEN bool_and(cost IS NOT NULL) THEN sum(cost)::float8 END AS cost,count(*)::int AS calls
-      FROM usage_records WHERE owner_id=$1 AND created_at>=now()-interval '14 days'
+      SELECT model,${tokens} AS tokens,${cost} AS cost,CAST(count(*) AS int) AS calls
+      FROM usage_records WHERE owner_id=$1 AND created_at>=${sql(app.db, "now()-interval '14 days'", "time_add(now(),-14*86400000)")}
       GROUP BY model ORDER BY calls DESC LIMIT 20`,
       [ownerId],
     ),
@@ -192,9 +200,9 @@ export const registerHistory: Register = (api, app) => {
     const { q, status, automationId, conversationId } = filter.parse(request.query);
     return page<Execution>(
       app.db,
-      `SELECT ${runColumns} FROM executions WHERE owner_id=$1 AND name ILIKE $2
-      AND ($3::text IS NULL OR status=$3) AND ($4::uuid IS NULL OR automation_id=$4)
-      AND ($5::uuid IS NULL OR conversation_id=$5) ORDER BY created_at DESC,id`,
+      `SELECT ${runColumns} FROM executions WHERE owner_id=$1 AND name ${like(app.db)} $2
+      AND (status=$3 OR $3 IS NULL) AND (automation_id=$4 OR $4 IS NULL)
+      AND (conversation_id=$5 OR $5 IS NULL) ORDER BY created_at DESC,id`,
       [request.user.id, `%${q}%`, status, automationId, conversationId],
       request.query,
     );

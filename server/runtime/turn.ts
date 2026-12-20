@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { fields, id, modelRef, type Reasoning, type ToolDefinition, type Usage } from "../../shared/index.js";
+import { fields, id, modelRef, type Reasoning } from "../../shared/index.js";
 import type { ModelMessage, ModelResponse, RunContext } from "../core.js";
 import { AppError, authorization, forbidden, invalid, ModelFailure } from "../errors.js";
 import { assertSafeData } from "../tools/validation.js";
@@ -9,10 +9,12 @@ import {
   compact,
   estimate,
   exhausted,
+  metering,
   recordFailure,
   remaining,
   usageSchema,
 } from "./budget.js";
+import type { discover } from "./policy.js";
 import { type Profile, parseOutput } from "./profile.js";
 
 const count = z.int().nonnegative().max(2_147_483_647);
@@ -63,21 +65,11 @@ function partialSecret(text: string, secrets: string[]) {
   return false;
 }
 
-function metering(raw: Usage, state: Checkpoint, secrets: string[]) {
-  const usage = Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined));
-  assertSafeData(usage, secrets);
-  const parsed = usageSchema.safeParse(usage);
-  if (!parsed.success || usage.providerId !== state.model.providerId || usage.model !== state.model.model) {
-    throw badResponse();
-  }
-  return parsed.data;
-}
-
 export async function generate(
   ctx: RunContext,
   state: Checkpoint,
   profile: Profile,
-  offered: ToolDefinition[],
+  offered: Awaited<ReturnType<typeof discover>>["offered"],
   reasoning: Reasoning | undefined,
   budget: Budget,
   stream: boolean,
@@ -92,8 +84,18 @@ export async function generate(
     if (left.turns < 1) throw exhausted("turn");
     if (left.tokens < 1) throw exhausted("token");
     if (left.tools < 0) throw exhausted("tool call");
-    const tools = left.tools > 0 && left.turns > 1 ? offered : [];
+    const target = switching && fallback ? fallback : state.model;
+    const catalog = offered(target, !left.searchKey);
+    const tools = left.tools > 0 && left.turns > 1 ? catalog.tools : [];
     const input = compact(state.messages, tools, profile.outputSchema, left.tokens);
+    const previousCalls = new Set(
+      input.messages.flatMap((message) =>
+        message.role === "assistant" && message.calls ? message.calls.map((call) => call.name) : [],
+      ),
+    );
+    const historyTools = catalog.definitions.filter(
+      (tool) => !tools.includes(tool) && previousCalls.has(tool.name),
+    );
     if (switching && fallback) {
       state.model = fallback;
       state.systemDefault = false;
@@ -137,6 +139,7 @@ export async function generate(
         messages: input.messages,
         maxTokens: input.maxTokens,
         tools,
+        historyTools,
         outputSchema: profile.outputSchema,
         reasoning: isDeepStrictEqual(state.model, profile.model) ? reasoning : undefined,
         signal,
@@ -144,7 +147,7 @@ export async function generate(
       });
     } catch (error) {
       if (error instanceof ModelFailure) {
-        const usage = metering(error.usage, state, secrets);
+        const usage = metering(error.usage, state.model, secrets);
         await recordFailure(ctx, budget, usage, input);
       }
       signal.throwIfAborted();
@@ -159,7 +162,7 @@ export async function generate(
       continue;
     }
     signal.throwIfAborted();
-    const usage = metering(result.usage, state, secrets);
+    const usage = metering(result.usage, state.model, secrets);
     if (Array.isArray(result.calls)) usage.toolCalls = Math.max(usage.toolCalls, result.calls.length);
     const data = { text: result.text, calls: result.calls, usage };
     let reply: ModelResponse;

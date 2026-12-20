@@ -119,7 +119,7 @@ function AddMemory() {
   Use a single-argument function, e.g. `useAction((id: string) => api.executions.cancel(id),
   ["executions", "dashboard"], "Cancellation requested")`. `invalidate` is an array of
   **first** key strings, `success` an optional toast. Use `mutate(value, {onSuccess})`.
-- `useExecutionDetail(id)` polls nonterminal runs until PostgreSQL confirms a final
+- `useExecutionDetail(id)` polls nonterminal runs until the API confirms a final
   state. Use alongside `useExecutionStream` so event completion cannot leave a stale detail.
 - `useExecutionStream(id: string | undefined, enabled = true)` returns
   `{events: ExecutionEvent[], done, error, retry}`. Replays from the start, resumes after the

@@ -22,7 +22,16 @@ import { api } from "../../api";
 import { useAction, useSession } from "../../hooks";
 import { ConfirmDialog, EditorDrawer, ErrorState, Panel, StatusBadge, Time, useUiStyles } from "../../ui";
 import { Authorization, type AuthorizationFlow } from "./Authorization";
-import { interactive, isProvider, methods, privatePath, services } from "./config";
+import { AzureCreditIndicator } from "./AzureCredit";
+import {
+  azureModes,
+  connectionPermissions,
+  interactive,
+  isProvider,
+  methods,
+  privatePath,
+  services,
+} from "./config";
 import { McpTools, useToolSave } from "./McpTools";
 import { ModelCatalog } from "./Models";
 import { refreshConnections } from "./refresh";
@@ -54,6 +63,7 @@ function Summary({ connection }: { connection: Connection }) {
           label={status === "authorization" ? "Authorization required" : undefined}
         />
         <Badge appearance="outline">{visibility === "system" ? "System-managed" : visibility}</Badge>
+        {connection.managed && <Badge appearance="tint">Environment · Read-only</Badge>}
       </div>
       <dl className={styles.facts}>
         <dt>Owner</dt>
@@ -74,6 +84,26 @@ function Summary({ connection }: { connection: Connection }) {
         )}
         <dt>Authentication</dt>
         <dd>{config.auth ? methods[config.auth] : "Unknown"}</dd>
+        {kind === "azure" && (
+          <>
+            <dt>API mode</dt>
+            <dd>{azureModes[config.apiMode ?? "chat-completions"]}</dd>
+            <dt>API version</dt>
+            <dd>{config.apiVersion ?? "v1"}</dd>
+          </>
+        )}
+        {config.defaultModel && (
+          <>
+            <dt>Default model</dt>
+            <dd>{config.defaultModel}</dd>
+          </>
+        )}
+        {config.memoryModel && (
+          <>
+            <dt>Memory model</dt>
+            <dd>{config.memoryModel}</dd>
+          </>
+        )}
         {config.accountId && (
           <>
             <dt>Account ID</dt>
@@ -87,6 +117,7 @@ function Summary({ connection }: { connection: Connection }) {
           <Time value={connection.updatedAt} />
         </dd>
       </dl>
+      {kind === "azure" && <AzureCreditIndicator />}
     </Panel>
   );
 }
@@ -115,8 +146,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
   const client = useQueryClient();
   const { user } = useSession();
   const { id, kind, status, config } = connection;
-  const owner = user.id === connection.ownerId;
-  const canEdit = owner && (connection.visibility === "private" || user.admin);
+  const { canManage, canEdit } = connectionPermissions(connection, user);
   const disconnected = status === "disconnected";
   const disconnecting = status === "disconnecting";
   const active = !disconnected && !disconnecting;
@@ -169,7 +199,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
             <MessageBarBody>The owner must reconnect before this connection can be used.</MessageBarBody>
           </MessageBar>
         )}
-        {active && owner && mustAuthorize && !changing && (
+        {active && canManage && mustAuthorize && !changing && (
           <Authorization connection={connection} flow={flow} />
         )}
         <div className={ui.row}>
@@ -186,7 +216,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
               Test connection
             </Button>
           )}
-          {canEdit && !disconnecting && (
+          {canEdit && (
             <Button
               appearance={disconnected ? "primary" : "secondary"}
               icon={<EditRegular />}
@@ -196,7 +226,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
               {disconnected || (status === "authorization" && !mustAuthorize) ? "Reconnect" : "Edit"}
             </Button>
           )}
-          {owner && !disconnected && (
+          {canManage && !disconnected && (
             <Button
               icon={<PlugDisconnectedRegular />}
               disabled={busy}
@@ -209,7 +239,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
               {disconnecting ? "Retry disconnect" : "Disconnect"}
             </Button>
           )}
-          {owner && !disconnecting && (!mustAuthorize || disconnected) && (
+          {canManage && !disconnecting && (!mustAuthorize || disconnected) && (
             <Button icon={<DeleteRegular />} disabled={busy} onClick={() => setConfirm("delete")}>
               Delete
             </Button>
@@ -217,7 +247,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
         </div>
         {test.error && !flow.current && <ErrorState error={test.error} />}
         {disconnect.error && <ErrorState error={disconnect.error} />}
-        {active && owner && mustAuthorize && (
+        {active && canManage && mustAuthorize && (
           <div className={ui.muted}>Disconnect the account before deleting it.</div>
         )}
         {active && kind === "webhook" && (
@@ -247,7 +277,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
           <ModelCatalog provider={connection} automatic={flow.current?.phase === "authorized"} />
         )}
       </div>
-      {confirm && (
+      {canManage && confirm && (
         <ConfirmDialog
           open
           title={`${confirm === "delete" ? "Delete" : "Disconnect"} ${connection.name}?`}

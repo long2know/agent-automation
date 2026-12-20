@@ -13,13 +13,16 @@ export async function page<T extends QueryResultRow>(
 ): Promise<Page<T>> {
   const { offset, limit } = pageSchema.parse(query);
   const { rows } = await db.query<T & { _total: number }>(
-    `SELECT items.*, count(*) OVER()::int AS _total FROM (${sql}) items
+    `SELECT items.*, CAST(count(*) OVER() AS int) AS _total FROM (${sql}) items
      LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
     [...args, limit, offset],
   );
   let total = rows[0]?._total ?? 0;
   if (!rows.length && offset) {
-    const count = await db.query<{ total: number }>(`SELECT count(*)::int AS total FROM (${sql}) t`, args);
+    const count = await db.query<{ total: number }>(
+      `SELECT CAST(count(*) AS int) AS total FROM (${sql}) t`,
+      args,
+    );
     total = count.rows[0].total;
   }
   const items = rows.map((row) => {

@@ -1,6 +1,5 @@
-import type { PoolClient } from "pg";
-import type { App, Scheduler } from "../core.js";
-import { audit, transaction } from "../db.js";
+import type { App, DbClient, Scheduler } from "../core.js";
+import { audit, isSqlite, lock, sql, transaction } from "../db.js";
 import { AppError, notFound, Suspension } from "../errors.js";
 import { enqueueDependents } from "./queue.js";
 import { type ExecutionRow, toExecution } from "./rows.js";
@@ -32,16 +31,18 @@ export function failure(error: unknown, attempt: number, retryLimit: number, now
 }
 
 export async function record(
-  client: PoolClient,
+  client: DbClient,
   executionId: string,
   type: string,
   message: string,
   data?: unknown,
 ) {
-  await client.query(
-    `INSERT INTO execution_events (execution_id,type,message,data) VALUES ($1,$2,$3,$4::jsonb)`,
-    [executionId, type, message, JSON.stringify(data)],
-  );
+  await client.query(`INSERT INTO execution_events (execution_id,type,message,data) VALUES ($1,$2,$3,$4)`, [
+    executionId,
+    type,
+    message,
+    JSON.stringify(data),
+  ]);
 }
 
 const messages = {
@@ -55,7 +56,22 @@ const messages = {
 
 type Terminal = Exclude<Outcome, { until: Date }>;
 
-async function closeOutstanding(client: PoolClient, run: ExecutionRow, outcome: Terminal): Promise<Terminal> {
+interface Outstanding {
+  uncertain: boolean;
+  incomplete: boolean;
+  partial: boolean;
+}
+
+function duration(client: DbClient, start: string) {
+  const ms = sql(
+    client,
+    `extract(epoch FROM statement_timestamp()-${start})*1000`,
+    `elapsed_ms(statement_timestamp(),${start})`,
+  );
+  return `CAST(least(2147483647,greatest(0,${ms})) AS int)`;
+}
+
+async function closeOutstanding(client: DbClient, run: ExecutionRow, outcome: Terminal): Promise<Terminal> {
   const reconcile = "A tool may have made changes. Verify its outcome before starting another run.";
   const incomplete = "Execution ended without a confirmed result";
   const reason =
@@ -66,27 +82,44 @@ async function closeOutstanding(client: PoolClient, run: ExecutionRow, outcome: 
         : incomplete;
   // A pending approval has not dispatched. An interrupted write without a replay guarantee
   // may have committed externally, even if the caller cancelled or timed out.
-  const { rows } = await client.query<{ uncertain: boolean; incomplete: boolean; partial: boolean }>(
-    `WITH pending AS (
-       SELECT key,status='running' AND NOT $2 AND effect IS DISTINCT FROM 'read' AND NOT resumable AS uncertain
-       FROM tool_invocations WHERE execution_id=$1 AND status IN ('running','approval','waiting')
-     ), tools AS (
-       UPDATE tool_invocations t SET
-         status=CASE WHEN p.uncertain THEN 'needs_reconciliation' ELSE $3 END,
-         error=CASE WHEN p.uncertain THEN $5 ELSE $4 END,
-         duration_ms=least(2147483647,greatest(0,extract(epoch FROM statement_timestamp()-t.created_at)*1000))::int
-       FROM pending p WHERE t.execution_id=$1 AND t.key=p.key RETURNING t.status
-     ), steps AS (
-       UPDATE execution_steps SET status=$3,error=$4,
-         duration_ms=least(2147483647,greatest(0,extract(epoch FROM statement_timestamp()-started_at)*1000))::int
-       WHERE execution_id=$1 AND status IN ('running','approval','waiting') RETURNING key
-     )
-     SELECT EXISTS (SELECT FROM tools WHERE status='needs_reconciliation') AS uncertain,
-       EXISTS (SELECT FROM tools) OR EXISTS (SELECT FROM steps) AS incomplete,
-       EXISTS (SELECT FROM tool_invocations WHERE execution_id=$1 AND status='partial') AS partial`,
-    [run.id, run.dry_run, outcome.status === "cancelled" ? "cancelled" : "failed", reason, reconcile],
-  );
-  const work = rows[0];
+  const stepArgs = [run.id, outcome.status === "cancelled" ? "cancelled" : "failed", reason];
+  const toolArgs = [...stepArgs, run.dry_run, reconcile];
+  const pending = `
+    SELECT key,status='running' AND NOT $4 AND effect IS DISTINCT FROM 'read' AND NOT resumable AS uncertain
+    FROM tool_invocations WHERE execution_id=$1 AND status IN ('running','approval','waiting')`;
+  const tools = `
+    UPDATE tool_invocations AS t SET
+      status=CASE WHEN p.uncertain THEN 'needs_reconciliation' ELSE $2 END,
+      error=CASE WHEN p.uncertain THEN $5 ELSE $3 END,
+      duration_ms=${duration(client, "t.created_at")}
+    FROM pending p WHERE t.execution_id=$1 AND t.key=p.key RETURNING status`;
+  const steps = `
+    UPDATE execution_steps SET status=$2,error=$3,duration_ms=${duration(client, "started_at")}
+    WHERE execution_id=$1 AND status IN ('running','approval','waiting') RETURNING key`;
+  const partial = "SELECT 1 FROM tool_invocations WHERE execution_id=$1 AND status='partial'";
+  let work: Outstanding;
+  if (isSqlite(client)) {
+    // SQLite allows data changes only in the outer statement, under the same write reservation.
+    const closedTools = await client.query<{ status: string }>(
+      `WITH pending AS (${pending}) ${tools}`,
+      toolArgs,
+    );
+    const closedSteps = await client.query(steps, stepArgs);
+    work = {
+      uncertain: closedTools.rows.some((row) => row.status === "needs_reconciliation"),
+      incomplete: closedTools.rows.length > 0 || closedSteps.rows.length > 0,
+      partial: !!(await client.query(`${partial} LIMIT 1`, [run.id])).rowCount,
+    };
+  } else {
+    const { rows } = await client.query<Outstanding>(
+      `WITH pending AS (${pending}), tools AS (${tools}), steps AS (${steps})
+       SELECT EXISTS (SELECT 1 FROM tools WHERE status='needs_reconciliation') AS uncertain,
+         EXISTS (SELECT 1 FROM tools) OR EXISTS (SELECT 1 FROM steps) AS incomplete,
+         EXISTS (${partial}) AS partial`,
+      toolArgs,
+    );
+    work = rows[0];
+  }
   if (work.uncertain) await record(client, run.id, "tool.needs_reconciliation", reconcile);
   if (outcome.status !== "succeeded") return outcome;
   if (work.uncertain)
@@ -109,7 +142,7 @@ async function closeOutstanding(client: PoolClient, run: ExecutionRow, outcome: 
 // The caller holds the execution row lock, including through outbox and dependency writes.
 export async function transition(
   app: App,
-  client: PoolClient,
+  client: DbClient,
   run: ExecutionRow,
   outcome: Outcome,
   elapsed: number,
@@ -131,7 +164,7 @@ export async function transition(
   const error = "error" in outcome ? outcome.error : undefined;
   const terminal = !("until" in outcome);
   const { rows } = await client.query<ExecutionRow>(
-    `UPDATE executions SET status=$3,elapsed_ms=$4,error=$5,result=$6::jsonb,
+    `UPDATE executions SET status=$3,elapsed_ms=$4,error=$5,result=$6,
        lease_token=NULL,lease_until=NULL,worker_id=NULL,cancel_requested=($3='cancelled'),
        available_at=coalesce($7,now()),updated_at=clock_timestamp(),
        finished_at=CASE WHEN $8 THEN clock_timestamp() END
@@ -178,10 +211,10 @@ export async function transition(
   await enqueueDependents(client, finished);
 }
 
-export async function cancelOwnerRuns(app: App, client: PoolClient, ownerId: string) {
+export async function cancelOwnerRuns(app: App, client: DbClient, ownerId: string) {
   const { rows } = await client.query<ExecutionRow>(
     `SELECT * FROM executions WHERE owner_id=$1 AND finished_at IS NULL
-      ORDER BY id FOR UPDATE`,
+      ORDER BY id ${lock(client)}`,
     [ownerId],
   );
   for (const run of rows) {
@@ -197,8 +230,8 @@ export const cancel: Scheduler["cancel"] = async (app, ownerId, executionId) => 
   await transaction(app.db, async (client) => {
     const args = [ownerId, executionId];
     const { rows } = await client.query<ExecutionRow & { leased: boolean }>(
-      `SELECT *,status='running' AND lease_until>clock_timestamp() AS leased
-       FROM executions WHERE owner_id=$1 AND id=$2 FOR UPDATE`,
+      `SELECT *,status='running' AND lease_until>clock_timestamp() AS ${sql(client, "leased", '"bool:leased"')}
+       FROM executions WHERE owner_id=$1 AND id=$2 ${lock(client)}`,
       args,
     );
     const run = rows[0];

@@ -1,7 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { id, promptFields, type ToolDefinition, type ToolGrant } from "../../shared/index.js";
+import {
+  id,
+  type ModelRef,
+  promptFields,
+  type ToolDefinition,
+  type ToolGrant,
+  type WebSearch,
+} from "../../shared/index.js";
 import type { ModelCall, RunContext, ToolCall } from "../core.js";
+import { inList, sql } from "../db.js";
 import { forbidden, invalid } from "../errors.js";
 import { assertSafeData, matchesNativeSchema, matchesSchema } from "../tools/validation.js";
 import { checkSkills, type Profile } from "./profile.js";
@@ -9,6 +17,35 @@ import { checkSkills, type Profile } from "./profile.js";
 export const delegate = "agent.delegate";
 export const delegateInput = z.strictObject({ agentId: id, prompt: promptFields.prompt });
 const maxDepth = 4;
+const searchOrder = ["brave", "searxng", "azure"] as const;
+
+export function isSearch(name: string) {
+  return searchOrder.some((provider) => name === `search.${provider}`);
+}
+
+// Choose by explicit grants, not discovery order, availability or remaining provider quota.
+function restrictSearch(permissions: ToolGrant[], requested?: WebSearch) {
+  const eligible = permissions.filter((grant) => {
+    if (!isSearch(grant.name)) return true;
+    if (grant.mode !== "allow" && grant.mode !== "ask") return false;
+    if (permissions.some((other) => other !== grant && sameTool(other, grant))) return false;
+    return grant.name === "search.azure" ? !!grant.connectionId : !grant.connectionId;
+  });
+  const webSearch: WebSearch =
+    searchOrder.find(
+      (provider) =>
+        (!requested || requested === provider) &&
+        eligible.some((grant) => grant.name === `search.${provider}`),
+    ) ?? "off";
+  const grants = eligible.filter((grant) => !isSearch(grant.name) || grant.name === `search.${webSearch}`);
+  return { grants, webSearch };
+}
+
+function matchesModel(tool: ToolDefinition, model: ModelRef) {
+  if (tool.supportedModels)
+    return tool.connectionId === model.providerId && tool.supportedModels.includes(model.model);
+  return tool.name !== "search.azure" || tool.connectionId === model.providerId;
+}
 
 function sameTool(a: Pick<ToolGrant, "name" | "connectionId">, b: ToolGrant) {
   return a.name === b.name && a.connectionId === b.connectionId;
@@ -64,9 +101,10 @@ async function delegation(
     }
   }
   if (!allowed.length) return;
+  const enabled = sql(ctx.app.db, "(config->>'enabled')::boolean", "json_type(config,'$.enabled')='true'");
   const { rows } = await ctx.app.db.query<{ id: string; name: string }>(
     `SELECT id,config->>'name' AS name FROM agents
-     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND (config->>'enabled')::boolean ORDER BY id`,
+     WHERE owner_id=$1 AND id${inList(ctx.app.db, "$2")} AND ${enabled} ORDER BY id`,
     [ctx.run.ownerId, allowed],
   );
   if (!rows.length) return;
@@ -92,8 +130,8 @@ async function delegation(
   };
 }
 
-export async function discover(ctx: RunContext, profile: Profile, parents: Profile[]) {
-  const grants = permissions(profile, parents);
+export async function discover(ctx: RunContext, profile: Profile, parents: Profile[], requested?: WebSearch) {
+  const { grants, webSearch } = restrictSearch(permissions(profile, parents), requested);
   const discovered = await ctx.app.tools.discover(ctx.app, ctx.run.ownerId, grants);
   const tools = discovered.filter((tool) => {
     const grant = grants.find((entry) => sameTool(tool, entry));
@@ -105,7 +143,7 @@ export async function discover(ctx: RunContext, profile: Profile, parents: Profi
     );
   });
   const bindings = new Map<string, ToolDefinition>();
-  const offered: ToolDefinition[] = [];
+  const definitions: ToolDefinition[] = [];
   const duplicates = new Set(
     grants
       .filter((g, i) => grants.findIndex((entry) => entry.name === g.name) !== i)
@@ -123,18 +161,30 @@ export async function discover(ctx: RunContext, profile: Profile, parents: Profi
     const connection = connections.find((item) => item.id === tool.connectionId);
     const description =
       multiple && connection ? `${tool.description} Connection: ${connection.name}` : tool.description;
-    offered.push({ name, description, effect, inputSchema, outputSchema });
+    definitions.push({ name, description, effect, inputSchema, outputSchema });
   }
   const delegationTool = await delegation(ctx, profile, parents);
   if (delegationTool) {
     bindings.set(delegate, delegationTool);
-    offered.push(delegationTool);
+    definitions.push(delegationTool);
   }
-  checkSkills(profile, [...bindings.values()]);
-  assertSafeData(offered);
-  const bind = (call: ModelCall): ToolCall => {
+  assertSafeData(definitions);
+  const offered = (model: ModelRef, allowSearch: boolean) => {
+    // A required capability must exist on the actual deployment, including a
+    // fallback. Spending the search allowance doesn't revoke a fulfilled skill.
+    checkSkills(
+      profile,
+      [...bindings.values()].filter((tool) => matchesModel(tool, model)),
+    );
+    const tools = definitions.filter(({ name }) => {
+      const tool = bindings.get(name);
+      return tool && (allowSearch || !isSearch(tool.name)) && matchesModel(tool, model);
+    });
+    return { tools, definitions };
+  };
+  const bind = (call: ModelCall, model: ModelRef): ToolCall => {
     const tool = bindings.get(call.name);
-    if (!tool) throw forbidden();
+    if (!tool || !matchesModel(tool, model)) throw forbidden();
     let input = call.input;
     if (tool.name === delegate) {
       const parsed = delegateInput.safeParse(input);
@@ -157,5 +207,5 @@ export async function discover(ctx: RunContext, profile: Profile, parents: Profi
       approval,
     };
   };
-  return { offered, grants, bind };
+  return { offered, grants, bind, webSearch };
 }

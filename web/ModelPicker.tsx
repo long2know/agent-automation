@@ -1,9 +1,10 @@
-import { Field, makeStyles, Select, tokens } from "@fluentui/react-components";
+import { Caption1, Field, makeStyles, Select, tokens } from "@fluentui/react-components";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { ModelRef, Reasoning } from "../shared/index.js";
 import { allPages, api } from "./api";
 import { useResource, useSession } from "./hooks";
+import { AzureCreditIndicator } from "./pages/connections/AzureCredit";
 import { ErrorState, useUiStyles } from "./surfaces";
 
 const useStyles = makeStyles({
@@ -20,6 +21,7 @@ async function providers(kind: "azure" | "copilot", signal: AbortSignal) {
 
 type Props = {
   value?: ModelRef;
+  inherited?: ModelRef;
   onChange: (model: ModelRef | undefined) => void;
   reasoning?: Reasoning;
   onReasoningChange?: (reasoning: Reasoning | undefined) => void;
@@ -30,6 +32,7 @@ type Props = {
 
 export function ModelPicker({
   value,
+  inherited,
   onChange,
   reasoning,
   onReasoningChange,
@@ -39,7 +42,7 @@ export function ModelPicker({
 }: Props) {
   const ui = useUiStyles();
   const styles = useStyles();
-  const { user } = useSession();
+  const { user, azureDefault, canViewAzureCredit } = useSession();
   const [pendingProvider, setPendingProvider] = useState("");
   const providerId = value?.providerId ?? pendingProvider;
   const connections = useResource(["connections", "providers"], async (signal) => {
@@ -47,9 +50,12 @@ export function ModelPicker({
     return byKind.flat();
   });
   const options = connections.data?.filter(
-    (c) => !system || (c.visibility === "system" && c.ownerId === user.id),
+    (c) => !system || (!c.managed && c.visibility === "system" && c.ownerId === user.id),
   );
   const current = options?.find((c) => c.id === providerId);
+  // Inherited models are display hints only. Do not turn them into saved overrides.
+  const fallback = required || system ? undefined : (inherited ?? azureDefault);
+  const effective = providerId ? current : options?.find((c) => c.id === fallback?.providerId);
   const unavailable = (status: string) => ["disconnected", "disconnecting", "authorization"].includes(status);
   const models = useResource(["models", providerId], (signal) => api.connections.models(providerId, signal), {
     enabled: !!current && !unavailable(current.status),
@@ -77,6 +83,7 @@ export function ModelPicker({
           >
             <option value="">
               {connections.isPending ? "Loading…" : required ? "Select provider" : "Use default"}
+              {!connections.isPending && !required && !system && inherited && ` · ${inherited.model}`}
             </option>
             {providerId && !current && (
               <option value={providerId} disabled>
@@ -86,6 +93,7 @@ export function ModelPicker({
             {options?.map((c) => (
               <option key={c.id} value={c.id} disabled={unavailable(c.status)}>
                 {c.name} · {c.kind === "azure" ? "Azure OpenAI" : "GitHub Copilot"}
+                {c.managed && " · Environment"}
               </option>
             ))}
           </Select>
@@ -145,6 +153,18 @@ export function ModelPicker({
           </Field>
         )}
       </div>
+      {effective?.kind === "azure" && (effective.managed || canViewAzureCredit) && (
+        <div className={ui.row}>
+          {effective.managed && (
+            <Caption1 className={ui.muted}>
+              Managed Azure{!providerId && !inherited && " fallback"}
+              {effective.config.defaultModel && ` · Default: ${effective.config.defaultModel}`}
+              {effective.config.memoryModel && ` · Memory: ${effective.config.memoryModel}`}
+            </Caption1>
+          )}
+          <AzureCreditIndicator />
+        </div>
+      )}
       {connections.error && <ErrorState error={connections.error} onRetry={() => connections.refetch()} />}
       {models.error && <ErrorState error={models.error} onRetry={() => models.refetch()} />}
     </div>

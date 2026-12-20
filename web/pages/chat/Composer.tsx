@@ -18,19 +18,21 @@ export type Overrides = { model?: ModelRef; reasoning?: Reasoning };
 type ModelProps = {
   agent?: Agent;
   value: Overrides;
+  inherited?: ModelRef;
   disabled: boolean;
   onApply: (selection: Overrides) => void;
 };
 
-export function ModelOptions({ agent, value, disabled, onApply }: ModelProps) {
+export function ModelOptions({ agent, value, inherited, disabled, onApply }: ModelProps) {
   const styles = useStyles();
-  const { user } = useSession();
+  const { azureDefault } = useSession();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Overrides>();
   const current = draft ?? value;
-  const model = value.model ?? agent?.model ?? user.settings.model;
+  const model = value.model ?? inherited;
   const reasoning = value.reasoning ?? (value.model ? undefined : agent?.reasoning);
-  const label = [model?.model ?? "Default model", reasoning].filter(Boolean).join(" · ");
+  const fallback = azureDefault ? `Default · ${azureDefault.model} fallback` : "Default model";
+  const label = [model?.model ?? fallback, reasoning].filter(Boolean).join(" · ");
   return (
     <>
       <Button
@@ -60,6 +62,7 @@ export function ModelOptions({ agent, value, disabled, onApply }: ModelProps) {
             Override the model for this chat, or use the configured defaults.
             <ModelPicker
               value={current.model}
+              inherited={inherited}
               reasoning={current.reasoning}
               onChange={(model) => setDraft({ model })}
               onReasoningChange={(reasoning) => setDraft((old) => ({ ...(old ?? value), reasoning }))}

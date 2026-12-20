@@ -2,6 +2,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api } from "../api";
 import { useResource, useSession } from "../hooks";
 import { QueryState } from "../ui";
+import { AzureCreditIndicator } from "./connections/AzureCredit";
 import { isProvider } from "./connections/config";
 import { ConnectionGrid, ConnectionPage } from "./connections/Manager";
 import { DefaultModel, ModelBrowser, ModelUsage } from "./connections/Models";
@@ -14,6 +15,7 @@ export default function Providers() {
     <ConnectionPage
       title={models ? "Models" : "AI Providers"}
       providersOnly
+      actions={<AzureCreditIndicator />}
       description={
         models ? (
           <>

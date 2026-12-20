@@ -157,8 +157,9 @@ export function Operation({ step, change, variables, error, tools, hybrid, zone,
   const sync = isSync(step.tool);
   const target = step.tool === "automations.getStatus" || step.tool === "automations.run";
   const [raw, setRaw] = useState(!input || step.input.includes("{{"));
-  const names = [...new Set(tools.map((tool) => tool.name))].sort();
-  const available = tools.filter((tool) => tool.name === step.tool);
+  const permitted = hybrid ? tools.filter((tool) => tool.connectionKind !== "endurain") : tools;
+  const names = [...new Set(permitted.map((tool) => tool.name))].sort();
+  const available = permitted.filter((tool) => tool.name === step.tool);
   const definition = available.find((tool) => tool.connectionId === step.connectionId) ?? available[0];
   const mandatory = definition?.effect === "admin" || definition?.effect === "delete";
   const required = definition?.inputSchema.required;
@@ -190,7 +191,7 @@ export function Operation({ step, change, variables, error, tools, hybrid, zone,
             </Link>
             .
             {hybrid
-              ? " Workflows with agents require your own exported data, not Strava API data."
+              ? " Workflows with agents or Web IQ require your own exported data, not Strava API data."
               : " No AI provider is required for sync."}
           </Caption1>
         </>
@@ -205,7 +206,7 @@ export function Operation({ step, change, variables, error, tools, hybrid, zone,
             <Select
               value={step.tool}
               onChange={(_, { value: tool }) => {
-                const binding = tools.find((item) => item.name === tool);
+                const binding = permitted.find((item) => item.name === tool);
                 change({ tool, connectionId: binding?.connectionKind ? "" : undefined, input: "{}" });
                 setRaw(false);
               }}

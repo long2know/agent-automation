@@ -54,9 +54,12 @@ export const tools: Tools = {
 };
 
 const runInput = callSchema.extend({ dryRun: z.boolean().default(false) });
+const catalogFilter = z.object({ scope: z.literal("native").optional() });
 export const registerToolRoutes: Register = (api, app) => {
   api.get("/api/connectors", (request) => app.tools.manifests(app, request.user.id));
-  api.get("/api/tools", (request) => app.tools.discover(app, request.user.id));
+  api.get("/api/tools", (request) =>
+    app.tools.discover(app, request.user.id, undefined, catalogFilter.parse(request.query).scope),
+  );
   api.get("/api/connections/:id/tools", async (request) => {
     const ownerId = request.user.id;
     const connection = await app.connections.get(ownerId, params.parse(request.params).id, "mcp");

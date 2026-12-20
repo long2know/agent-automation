@@ -12,6 +12,7 @@ import {
   type ToolDefinition,
 } from "../../shared/index.js";
 import type { ModelMessage, RunContext } from "../core.js";
+import { inList } from "../db.js";
 import { conflict, forbidden, invalid, notFound } from "../errors.js";
 import { assertSafeData, matchesSchema, validateSchema } from "../tools/validation.js";
 
@@ -38,7 +39,7 @@ export interface Profile extends Versioned {
 export async function assertCurrent(ctx: RunContext, lineage: Profile[]) {
   ctx.signal.throwIfAborted();
   const { rows } = await ctx.app.db.query<DefinitionRow>(
-    `SELECT id,version,config FROM agents WHERE owner_id=$1 AND id=ANY($2::uuid[])
+    `SELECT id,version,config FROM agents WHERE owner_id=$1 AND id${inList(ctx.app.db, "$2")}
        AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND enabled)`,
     [ctx.run.ownerId, lineage.map((p) => p.id)],
   );
@@ -80,11 +81,19 @@ export async function loadProfile(ctx: RunContext, step: AgentStep): Promise<Pro
   if (!agent.enabled) throw invalid("The selected agent is disabled");
   const settings = settingsSchema.parse(row.settings);
   const explicit = step.model ?? agent.model ?? settings.model;
-  const model = explicit ?? platformSchema.parse(row.platform).model;
+  const platform = explicit ? undefined : platformSchema.parse(row.platform).model;
+  let model = explicit ?? platform;
+  if (!model && ctx.app.config.azure) {
+    const available = await ctx.app.connections.list(ownerId, "azure");
+    const managed = available.find(
+      (c) => c.ownerId === ownerId && c.kind === "azure" && c.managed && c.config.defaultModel,
+    );
+    if (managed?.config.defaultModel) model = { providerId: managed.id, model: managed.config.defaultModel };
+  }
   const assigned: Skill[] = [];
   if (agent.skillIds.length) {
     const result = await ctx.app.db.query<DefinitionRow>(
-      "SELECT id,version,config FROM skills WHERE owner_id=$1 AND id=ANY($2::uuid[])",
+      `SELECT id,version,config FROM skills WHERE owner_id=$1 AND id${inList(ctx.app.db, "$2")}`,
       [ownerId, agent.skillIds],
     );
     const found = new Map(result.rows.map((skill) => [skill.id, skill]));
@@ -125,7 +134,7 @@ export async function loadProfile(ctx: RunContext, step: AgentStep): Promise<Pro
     model,
     // A chat model override pins this turn, including when restored from conversation settings.
     fallback: ctx.run.source === "chat" && step.model ? undefined : agent.fallback,
-    systemDefault: !explicit,
+    systemDefault: !!platform,
   };
 }
 

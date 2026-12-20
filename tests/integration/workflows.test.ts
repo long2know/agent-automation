@@ -198,8 +198,10 @@ test("Pacific cron survives restart; competing schedulers and workers process on
     name: "Skip missed runs",
     trigger: { ...trigger, missed: "skip" },
   });
-  await app.db.query("UPDATE automations SET next_run=now()-interval '1 hour' WHERE id=ANY($1::uuid[])", [
-    [job.id, skipped.id],
+  await app.db.query("UPDATE automations SET next_run=$1 WHERE id IN ($2,$3)", [
+    new Date(Date.now() - 3600000),
+    job.id,
+    skipped.id,
   ]);
   const fresh = await restart();
   const { scheduler } = fresh.app;
@@ -234,8 +236,8 @@ test("a live lease blocks only its owner; an interrupted run is recovered withou
   // Simulate a worker that acquired a lease and stopped before its first step.
   await app.db.query(
     `UPDATE executions SET status='running',started_at=now(),attempt=1,worker_id='interrupted',
-      lease_token=gen_random_uuid(),lease_until=now()+interval '1 minute' WHERE id=$1`,
-    [interrupted.id],
+      lease_token=gen_random_uuid(),lease_until=$2 WHERE id=$1`,
+    [interrupted.id, new Date(Date.now() + 60000)],
   );
   const blocked = await alice.run(second.id);
   const independentRun = await bob.run(independent.id);
@@ -243,8 +245,9 @@ test("a live lease blocks only its owner; an interrupted run is recovered withou
   assert.equal((await bob.execution(independentRun.id)).status, "succeeded");
   assert.equal((await alice.execution(blocked.id)).status, "queued");
   await alice.expect(204, "POST", `/executions/${blocked.id}/cancel`);
-  await app.db.query("UPDATE executions SET lease_until=now()-interval '1 minute' WHERE id=$1", [
+  await app.db.query("UPDATE executions SET lease_until=$2 WHERE id=$1", [
     interrupted.id,
+    new Date(Date.now() - 60000),
   ]);
 
   const fresh = await restart();

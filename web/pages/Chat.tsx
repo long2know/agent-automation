@@ -3,7 +3,7 @@ import { ChatAddRegular, HistoryRegular } from "@fluentui/react-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import type { ChatResponse, Conversation, Message } from "../../shared/index.js";
+import type { Conversation, Message } from "../../shared/index.js";
 import { allPages, api } from "../api";
 import { useAction, useResource } from "../hooks";
 import { useMedia } from "../media";
@@ -18,7 +18,7 @@ import {
   Time,
   useUiStyles,
 } from "../ui";
-import { ChatPane } from "./chat/ChatPane";
+import { ChatPane, type ChatStart } from "./chat/ChatPane";
 import { Older, useHistory } from "./chat/history";
 
 const useStyles = makeStyles({
@@ -76,7 +76,7 @@ export default function Chat() {
   const compact = useMedia("(max-width: 68rem)");
   const [drawer, setDrawer] = useState(false);
   const [sidebar, setSidebar] = useState(true);
-  const [started, setStarted] = useState<ChatResponse>();
+  const [started, setStarted] = useState<ChatStart>();
   const [reply, setReply] = useState<Message>();
   const announce = useCallback((message?: Message) => {
     setStarted(undefined);

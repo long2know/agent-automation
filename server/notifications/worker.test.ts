@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { App } from "../core.js";
+import { pool } from "../db.js";
 import { notFound } from "../errors.js";
+import { migrate } from "../migrate.js";
 import { notifications } from "./index.js";
 
 const origin = "https://hook.example.test";
@@ -19,7 +21,7 @@ const claim = {
   lease: "2026-03-08 18:15:49.123456+00",
 };
 
-function fixture(t: TestContext, ...responses: (Response | (() => never))[]) {
+function fixture(t: TestContext, ...responses: (Response | (() => Promise<Response>))[]) {
   const requests: Request[] = [];
   t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
     requests.push(new Request(url, init));
@@ -41,10 +43,19 @@ function fixture(t: TestContext, ...responses: (Response | (() => never))[]) {
   const app = {
     config: { allowedOrigins: [origin], workerConcurrency: 1 },
     db: {
-      async query(sql: string, args: unknown[]) {
-        if (sql.includes("SKIP LOCKED")) return { rows: [next] };
-        updates.push(args);
-        return { rows: [] };
+      async query(sql: string) {
+        assert.match(sql, /SKIP LOCKED/);
+        return { rows: [next] };
+      },
+      async connect() {
+        return {
+          async query(sql: string, args: unknown[]) {
+            if (!sql.includes("UPDATE notifications")) return { rows: [] };
+            updates.push(args);
+            return { rows: [{ id: next.id, executionId: next.executionId, status: args[3] }] };
+          },
+          release() {},
+        };
       },
     },
     connections: {
@@ -173,4 +184,53 @@ test("interrupted delivery reschedules durably without exposing the abort reason
   assert.equal(mock.updates[0][3], "pending");
   assert.ok(mock.updates[0][5] instanceof Date);
   assert.doesNotMatch(JSON.stringify([mock.logs, mock.updates]), /private/);
+});
+
+test("SQLite deduplicates the outbox and fences a late response and its history by the exact lease", async (t) => {
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  assert.equal(db.dialect, "sqlite");
+  await migrate(db);
+  const { app, requests, channel } = fixture(
+    t,
+    async () => {
+      // Invalidate just the lease while the first delivery is in flight.
+      await db.query("UPDATE notifications SET available_at=now()");
+      return new Response(null, { status: 204 });
+    },
+    new Response(null, { status: 204 }),
+  );
+  app.db = db;
+  const { ownerId, executionId, channelId, channelRevision, message } = claim;
+  await db.query("INSERT INTO users (id,uid,name) VALUES ($1,'owner','Owner')", [ownerId]);
+  await db.query(`INSERT INTO executions (id,owner_id,spec,source) VALUES ($1,$2,$3,'manual')`, [
+    executionId,
+    ownerId,
+    { name: "Send" },
+  ]);
+  await db.query(
+    `INSERT INTO connections (id,owner_id,name,kind,status,config,access_revision)
+     VALUES ($1,$2,'Channel','webhook','connected',$3,$4)`,
+    [channelId, ownerId, channel.config, channelRevision],
+  );
+  const delivery = { ownerId, executionId, channelId, channelRevision, message, dedupKey: "report" };
+  await assert.rejects(notifications.send(app, { ...delivery, channelRevision: 1 }), { code: "conflict" });
+  await Promise.all([notifications.send(app, delivery), notifications.send(app, delivery)]);
+  const deliver = () => notifications.deliver(app, new AbortController().signal);
+  const history = async () => {
+    const { rows } = await db.query<{ data: unknown }>(
+      "SELECT data FROM execution_events WHERE type='notification' ORDER BY id",
+    );
+    return rows.map((row) => row.data);
+  };
+  await deliver();
+  const { rows } = await db.query<{ id: string; status: string }>("SELECT id,status FROM notifications");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, "pending");
+  const notificationId = rows[0].id;
+  const queued = { notificationId, status: "pending" };
+  assert.deepEqual(await history(), [queued]);
+  await Promise.all([deliver(), deliver()]);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(await history(), [queued, { notificationId, status: "sent", attempts: 2 }]);
 });

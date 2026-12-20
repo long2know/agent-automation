@@ -7,41 +7,51 @@ Each Authentik user has their own connections, agents, schedules and execution
 history. A deterministic job, including Strava → Endurain sync, needs **no AI
 provider**. A workflow can add an agent or pause for human approval.
 
-The Node.js/Fastify API serves the React and Fluent UI app. A separate worker
-schedules jobs, executes steps and delivers notifications. PostgreSQL 18 stores
-the queue, checkpoints and application data, so jobs don't depend on an open
-browser. The API, migration command and worker share one Linux image.
+One Linux container serves the React/Fluent UI app, runs the Fastify API and
+executes scheduled work without an open browser. SQLite stores the queue,
+checkpoints and application data in `/data/agent-automation.sqlite`. PostgreSQL
+is optional for larger installations and separate workers.
 
 ## Self-host with Docker Compose
 
 Use a dedicated Linux host with Docker Engine 28+, Compose 2.33.1+, OpenSSL,
 an HTTPS reverse proxy and an existing Authentik installation.
 
-1. On first install, run `cp .env.example .env` at the repository root.
-   Set `PUBLIC_ORIGIN`, `TRUSTED_PROXIES` and `ADMIN_GROUP`. Add only approved
-   outbound HTTPS origins to `ALLOWED_ORIGINS`.
-2. **Before starting**, follow [first install](docs/deployment.md#first-install)
-   to provision the two database passwords, encryption key ring and two OAuth
-   secret files (empty if unused). Keep secrets out of `.env` and Git.
-3. Configure [Authentik and nginx](docs/deployment.md#authentik-and-nginx).
-   Trust only the immediate proxy peer, strip incoming identity headers and
-   keep the raw API private. There is no local login.
+Use [docker-compose.yml](docker-compose.yml) with the published
+`ghcr.io/long2know/agent-automation:latest` image. For a **new installation**,
+create a private `.env` next to it. Generate the key once with `openssl rand -base64 32`.
 
-```sh
-docker compose --env-file .env config --quiet
-docker compose build --pull migrate
-docker compose up --wait --wait-timeout 180
-docker compose ps -a
-# Once api and worker are healthy (default port):
-curl -fsS http://127.0.0.1:3000/health
-curl -fsS http://127.0.0.1:3000/ready
-docker compose exec -T worker node dist/server/worker.js --health
+```dotenv
+DOCKER_DATA=/srv/docker
+AGENT_AUTOMATION_PUBLIC_ORIGIN=https://automation.example.com
+AGENT_AUTOMATION_BASE_URL=/
+AGENT_AUTOMATION_ENCRYPTION_KEY=replace-with-generated-key
 ```
 
-Expect `migrate` to exit with code 0. Adjust the probe port if you changed
-`PORT`. Open `PUBLIC_ORIGIN` through Authentik, set your time zone and try
-[a job without AI](docs/guide.md#first-run-without-ai). Back up the database
-and protect its matching keys separately before upgrades or rotation.
+Configure [Authentik and nginx](docs/deployment.md#authentik-and-nginx).
+The example trusts the host proxy via the dedicated bridge gateway. **Restrict
+port 8931 to the proxy**; it is published on all interfaces. Use the proxy's
+actual peer IP in `AGENT_AUTOMATION_TRUSTED_PROXIES` if different. There is no
+local login. For a subpath, set the base URL to e.g. `/automation` and preserve
+that prefix when proxying.
+
+```sh
+chmod 600 .env
+sudo install -d -m 0700 -o 1000 -g 1000 /srv/docker/agent-automation/data
+docker compose --env-file .env config --quiet
+docker compose up --wait --wait-timeout 180
+curl -fsS http://127.0.0.1:8931/ready
+```
+
+Open the app through Authentik, set your time zone and try
+[a job without AI](docs/guide.md#first-run-without-ai). See [.env.example](.env.example)
+for optional Azure, credit, search, Copilot and Strava settings. Back up the
+database and its matching keys separately.
+
+**Already using PostgreSQL?** Keep your data and existing `.env` with
+`docker compose -f docker-compose.postgres.yml` or provide
+`AGENT_AUTOMATION_DATABASE_URL` for an existing server. Changing stores does
+not transfer data. See [PostgreSQL options](docs/deployment.md#postgresql-options).
 
 ## Documentation
 
@@ -84,9 +94,11 @@ npm run build
 npm test
 ```
 
-For integration and browser tests, build first and export `TEST_DATABASE_URL`
-for a **disposable PostgreSQL 18 database** with permission to create and drop
-schemas. Use synthetic fixtures, not live accounts. See [CI](.github/workflows/ci.yml).
+Integration and browser tests use disposable SQLite files by default. To repeat
+on PostgreSQL, export `TEST_DATABASE_URL` for a **disposable PostgreSQL 18
+database** with permission to create and drop schemas. Set `TEST_BASE_URL=/automation`
+to exercise a subpath in Playwright. Use synthetic fixtures, not live accounts.
+See [CI](.github/workflows/ci.yml).
 
 ```sh
 npm run test:integration
@@ -94,10 +106,10 @@ npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 
-To run the build outside Compose, export the [runtime settings](docs/deployment.md#environment)
-in both shells, using host-accessible database and secret paths and `HOST=127.0.0.1`.
-Run `npm run migrate` once, then `npm start` and `npm run worker` in separate
-terminals. Keep the Authentik proxy in front of the app.
+To run outside Compose, export the [container settings](docs/deployment.md#environment)
+directly, including a writable absolute `SQLITE_PATH` or `DATABASE_URL`, and
+`HOST=127.0.0.1`. `npm start` runs migrations, API and worker. Keep the
+Authentik proxy in front of the app.
 
 ## License and credits
 

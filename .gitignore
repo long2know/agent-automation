@@ -65,6 +65,10 @@ playwright-report/
 test-results/
 .env.*
 !.env.example
+!.env.postgres.example
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 secrets/
 .local/
 .copilot-runtime/

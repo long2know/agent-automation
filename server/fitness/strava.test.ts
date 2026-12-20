@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import { Pool } from "pg";
-import type { App, Connections, ResolvedConnection } from "../core.js";
+import type { App, Connections, Database, ResolvedConnection } from "../core.js";
 import { listActivities, listSchema, summarySchema, trainingSummary } from "./discovery.js";
 import { authorize, callback, callbackPath, getStrava, testStrava } from "./strava.js";
 
@@ -54,7 +54,7 @@ function fixture(t: TestContext, ...responses: Response[]) {
       Object.assign(connection, { credentials, config, revision: connection.revision + 1 });
     },
   };
-  const db = new Pool();
+  const db: Database = new Pool();
   t.mock.method(db, "query", async () => ({ rows: [] }));
   t.after(() => db.end());
   const app = {
@@ -100,7 +100,9 @@ test("OAuth requires the initiating owner and single-use state, and saves the ex
 
 test("insufficient scopes and disabled API access never dispatch; exports work offline", async (t) => {
   const { app, source, calls } = fixture(t);
+  app.config.basePath = "/jobs";
   const { url } = await authorize(app, source.ownerId, source.id);
+  assert.equal(new URL(url).searchParams.get("redirect_uri"), `${origin}/jobs${callbackPath}`);
   const query = { state: new URL(url).searchParams.get("state"), code: "code", scope: "read" };
   await assert.rejects(callback(app, source.ownerId, query, signal), { code: "authorization_required" });
   app.config.allowStravaApi = false;

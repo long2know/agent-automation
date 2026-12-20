@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { automationSchema, type ExecutionStep } from "../../shared/index.js";
 import type { App, ResolvedConnection, RunContext } from "../core.js";
+import { pool } from "../db.js";
 import { AppError, Suspension } from "../errors.js";
+import { migrate } from "../migrate.js";
+import { notifications } from "../notifications/index.js";
 import { matches, resolveStep } from "./expressions.js";
-import { executeWorkflow } from "./index.js";
+import { approve, executeWorkflow } from "./index.js";
+import { completedSteps, saveStep } from "./progress.js";
 
 const target = randomUUID();
 
@@ -302,4 +306,69 @@ test("an outdated execution lease cannot dispatch and cancellation stops at the 
   };
   await assert.rejects(executeWorkflow(ctx), { name: "AbortError" });
   assert.equal(records.get("test")?.output, null);
+});
+
+async function leasedWorkflow(t: TestContext) {
+  const step = {
+    kind: "tool",
+    id: "publish",
+    tool: "records.update",
+    input: { count: 3, active: false },
+    approval: true,
+  } as const;
+  const { ctx } = workflow([step]);
+  const { run } = ctx;
+  const db = pool("sqlite::memory:");
+  t.after(() => db.end());
+  assert.equal(db.dialect, "sqlite");
+  await migrate(db);
+  ctx.app.db = db;
+  ctx.app.notifications = notifications;
+  await db.query("INSERT INTO users (id,uid,name) VALUES ($1,'owner','Owner')", [run.ownerId]);
+  await db.query(
+    `INSERT INTO executions (id,owner_id,spec,source,status,lease_token,lease_until)
+     VALUES ($1,$2,$3,'manual','running',$4,time_add(now(),60000))`,
+    [run.id, run.ownerId, run.spec, run.leaseToken],
+  );
+  return { ctx, db, step };
+}
+
+test("SQLite checkpoint retries accept reordered input, preserve partial outputs and fence cancellation", async (t) => {
+  const { ctx, db, step } = await leasedWorkflow(t);
+  const started = await saveStep(ctx, step, "running");
+  assert.ok(started.started_at instanceof Date);
+  await assert.rejects(saveStep(ctx, { ...step, input: { count: 4, active: false } }, "running"), {
+    code: "conflict",
+  });
+  await db.query(
+    `INSERT INTO tool_invocations (execution_id,key,name,input,status)
+     VALUES ($1,'publish:turn:1:call:0',$2,$3,'partial')`,
+    [ctx.run.id, step.tool, step.input],
+  );
+  const output = { updated: [1, 2], complete: false };
+  const retry = { ...step, input: { active: false, count: 3 } };
+  const saved = await saveStep(ctx, retry, "succeeded", output);
+  assert.equal(saved.status, "partial");
+  assert.deepEqual(saved.started_at, started.started_at);
+  assert.deepEqual((await completedSteps(ctx)).get(step.id), output);
+  await assert.rejects(saveStep(ctx, step, "running"), { code: "conflict" });
+  await db.query("UPDATE executions SET cancel_requested=true WHERE id=$1", [ctx.run.id]);
+  await assert.rejects(saveStep(ctx, { ...step, id: "next" }, "running"), { code: "conflict" });
+});
+
+test("SQLite concurrent approval requests share one alert and bind to the exact proposal and lease", async (t) => {
+  const { ctx, db, step } = await leasedWorkflow(t);
+  const propose = (input: object) => approve(ctx, step.id, step.tool, { input });
+  const pending = () =>
+    assert.rejects(
+      propose(step.input),
+      (err: unknown) => err instanceof Suspension && err.until instanceof Date,
+    );
+  await Promise.all([pending(), pending()]);
+  assert.equal((await db.query("SELECT id FROM notifications")).rowCount, 1);
+  await db.query("UPDATE approvals SET status='approved' WHERE execution_id=$1", [ctx.run.id]);
+  await propose({ active: false, count: 3 });
+  await assert.rejects(propose({ active: false, count: "3" }), { code: "conflict" });
+  await db.query("UPDATE executions SET lease_token=$1 WHERE id=$2", [randomUUID(), ctx.run.id]);
+  await assert.rejects(propose(step.input), { code: "conflict" });
 });

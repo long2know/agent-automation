@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type Connection,
   type ConnectionConfig,
@@ -14,18 +15,25 @@ import {
 } from "../shared/index.js";
 import { requireAdmin } from "./auth.js";
 import type { App, Config, Connections, Db, Register, ResolvedConnection, Vault } from "./core.js";
-import { audit, transaction } from "./db.js";
+import { audit, inList, like, lock, sql, transaction } from "./db.js";
 import { AppError, authorization, conflict, forbidden, invalid, notFound } from "./errors.js";
+import { allowedAzure } from "./managed.js";
 import { endpoint } from "./network.js";
 import { page, params } from "./pages.js";
 
-const columns = `c.id,c.owner_id AS "ownerId",c.name,c.kind,c.visibility,c.config,c.status,
+const columns = (
+  db: Db,
+) => `c.id,c.owner_id AS "ownerId",c.name,c.kind,c.visibility,c.config,c.status,c.managed,
   c.created_at AS "createdAt",c.updated_at AS "updatedAt",c.last_success AS "lastSuccess",
-  ARRAY(SELECT user_id FROM access_grants WHERE connection_id=c.id AND c.owner_id=$1) AS grants`;
+  ${sql(
+    db,
+    "ARRAY(SELECT user_id FROM access_grants WHERE connection_id=c.id AND c.owner_id=$1) AS grants",
+    '(SELECT json_group_array(user_id) FROM access_grants WHERE connection_id=c.id AND c.owner_id=$1) AS "json:grants"',
+  )}`;
 const access = `c.deleted_at IS NULL AND (c.owner_id=$1 OR (c.visibility<>'private' AND EXISTS
-  (SELECT FROM access_grants WHERE connection_id=c.id AND user_id=$1)))
-  AND EXISTS (SELECT FROM users WHERE id=c.owner_id AND enabled)
-  AND EXISTS (SELECT FROM users WHERE id=$1 AND enabled)`;
+  (SELECT 1 FROM access_grants WHERE connection_id=c.id AND user_id=$1)))
+  AND EXISTS (SELECT 1 FROM users WHERE id=c.owner_id AND enabled)
+  AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND enabled)`;
 type SecretRow = Connection & { ciphertext: string | null; revision: number; accessRevision: number };
 const binding = (owner: string, connection: string) =>
   `connection:${owner.toLowerCase()}:${connection.toLowerCase()}`;
@@ -34,8 +42,8 @@ const privateUrl = (kind: ConnectionKind) => kind === "webhook" || kind === "mcp
 /** Keep a concurrent disconnect or deletion from stranding a newly recorded import. */
 export async function lockConnections(db: Db, ownerId: string, ids: string[]) {
   const result = await db.query(
-    `SELECT c.id FROM connections c WHERE ${access} AND c.id=ANY($2::uuid[])
-    AND c.status NOT IN ('disconnecting','disconnected') ORDER BY c.id FOR SHARE OF c`,
+    `SELECT c.id FROM connections c WHERE ${access} AND c.id ${inList(db, "$2")}
+    AND c.status NOT IN ('disconnecting','disconnected') ORDER BY c.id ${lock(db, "FOR SHARE OF c")}`,
     [ownerId, ids],
   );
   if (result.rowCount !== ids.length) throw conflict("A selected connection is no longer available");
@@ -43,7 +51,7 @@ export async function lockConnections(db: Db, ownerId: string, ids: string[]) {
 
 async function read(db: Db, ownerId: string, id: string): Promise<Connection> {
   const { rows } = await db.query<Connection>(
-    `SELECT ${columns} FROM connections c WHERE ${access} AND c.id=$2`,
+    `SELECT ${columns(db)} FROM connections c WHERE ${access} AND c.id=$2`,
     [ownerId, id],
   );
   if (!rows[0]) throw notFound();
@@ -60,21 +68,28 @@ async function putSecret(db: Db, vault: Vault, ownerId: string, id: string, cred
 
 async function resolve(
   db: Db,
-  vault: Vault,
+  { vault, config }: Pick<App, "vault" | "config">,
   ownerId: string,
   id: string,
   kind?: ConnectionKind,
   revoking = false,
 ): Promise<ResolvedConnection> {
-  const { rows } = await db.query<SecretRow & { retry: boolean }>(
-    `SELECT ${columns},s.ciphertext,c.revision,c.access_revision AS "accessRevision",
-     c.updated_at < now()-interval '2 minutes' AS retry
-     FROM connections c LEFT JOIN credentials s ON s.connection_id=c.id
-     WHERE ${access} AND c.id=$2 AND ($3::text IS NULL OR c.kind=$3) ${revoking ? "FOR UPDATE OF c" : ""}`,
+  const { rows } = await db.query<SecretRow & { retry: boolean; uid: string; admin: boolean }>(
+    `SELECT ${columns(db)},s.ciphertext,c.revision,c.access_revision AS "accessRevision",u.uid,u.admin,
+     c.updated_at < ${sql(db, "now()-interval '2 minutes' AS retry", 'time_add(now(),-120000) AS "bool:retry"')}
+     FROM connections c JOIN users u ON u.id=c.owner_id LEFT JOIN credentials s ON s.connection_id=c.id
+     WHERE ${access} AND c.id=$2 AND (c.kind=$3 OR $3 IS NULL) ${revoking ? lock(db, "FOR UPDATE OF c") : ""}`,
     [ownerId, id, kind],
   );
   if (!rows[0]) throw notFound();
-  const { ciphertext, retry, ...connection } = rows[0];
+  const { ciphertext, retry, uid, admin, ...connection } = rows[0];
+  if (connection.managed) {
+    if (revoking || ownerId !== connection.ownerId || !config.azure || !allowedAzure(config, uid, admin))
+      throw forbidden();
+    if (!isDeepStrictEqual(connection.config, config.azure.config))
+      throw conflict("The managed Azure configuration changed; sign in again");
+    return { ...connection, credentials: { apiKey: config.azure.apiKey } };
+  }
   if (revoking && connection.ownerId !== ownerId) throw forbidden();
   if (connection.status === "disconnected") throw authorization(`Reconnect ${connection.name}`);
   if (connection.status === "disconnecting" && !(revoking && retry))
@@ -85,18 +100,20 @@ async function resolve(
   return { ...connection, credentials };
 }
 
-export function connectionStore({ db, vault }: Pick<App, "db" | "vault">): Connections {
+export function connectionStore(app: Pick<App, "db" | "vault" | "config">): Connections {
+  const { db, vault } = app;
   return {
     async list(ownerId, kind) {
       const { rows } = await db.query<Connection>(
-        `SELECT ${columns} FROM connections c WHERE ${access} AND ($2::text IS NULL OR c.kind=$2)
+        `SELECT ${columns(db)} FROM connections c WHERE ${access} AND (c.kind=$2 OR $2 IS NULL)
         ORDER BY c.name,c.id`,
         [ownerId, kind],
       );
       return rows;
     },
-    get: (ownerId, id, kind) => resolve(db, vault, ownerId, id, kind),
+    get: (ownerId, id, kind) => resolve(db, app, ownerId, id, kind),
     async update(connection, credentials, config = connection.config) {
+      if (connection.managed) throw forbidden();
       if (privateUrl(connection.kind)) throw invalid("Edit this service in Connections");
       const parsed = connectionConfig.parse(config);
       const changedGrant =
@@ -156,6 +173,8 @@ function checkInput(
   if (previous && input.kind !== previous.kind)
     throw invalid("Choose a new connection to change service type");
   const values = { ...input.config };
+  if (input.kind !== "azure" && (values.apiMode || values.memoryModel))
+    throw invalid("Azure settings require an Azure connection");
   const secrets = input.credentials ?? {};
   if (Object.keys(secrets).some((key) => !secretNames[input.kind].includes(key) || !secrets[key].trim())) {
     throw invalid("Invalid credentials for this service");
@@ -192,8 +211,9 @@ function checkInput(
       if (!values.deployments?.length || !["key", "entra"].includes(values.auth ?? "")) {
         throw invalid("Configure Azure authentication and at least one deployment");
       }
-      if (values.defaultModel && !values.deployments.some((model) => model.id === values.defaultModel)) {
-        throw invalid("The default deployment is not configured");
+      for (const model of [values.defaultModel, values.memoryModel]) {
+        if (model && !values.deployments.some((deployment) => deployment.id === model))
+          throw invalid("The default deployment is not configured");
       }
       const required = values.auth === "key" ? ["apiKey"] : ["tenantId", "clientId", "clientSecret"];
       if (requireSecret && required.some((k) => !secrets[k]))
@@ -251,7 +271,7 @@ async function serviceSecret(
   if (!privateUrl(input.kind)) return input.credentials;
   const proposed = endpoint(app.config, input.config.endpoint ?? "");
   const current =
-    previous && previous.status !== "disconnected" ? await resolve(db, app.vault, ownerId, id) : undefined;
+    previous && previous.status !== "disconnected" ? await resolve(db, app, ownerId, id) : undefined;
   const saved = current?.credentials.serviceUrl;
   if (saved && proposed.pathname !== "/" && proposed.href !== saved) {
     throw invalid("Use a new connection for a different endpoint");
@@ -267,13 +287,14 @@ async function save(app: App, user: User, input: ConnectionInput, existingId?: s
   const id = existingId ?? randomUUID();
   return transaction(app.db, async (client) => {
     if (existingId) {
-      const owned = await client.query("SELECT id FROM connections WHERE owner_id=$1 AND id=$2 FOR UPDATE", [
-        user.id,
-        id,
-      ]);
+      const owned = await client.query(
+        `SELECT id FROM connections WHERE owner_id=$1 AND id=$2 ${lock(client)}`,
+        [user.id, id],
+      );
       if (!owned.rowCount) throw notFound();
     }
     const previous = existingId ? await read(client, user.id, id) : undefined;
+    if (previous?.managed) throw forbidden();
     if (previous?.status === "disconnecting") throw conflict("Disconnect is in progress");
     const config = checkInput(app.config, input, user, previous);
     const credentials = await serviceSecret(app, client, user.id, id, input, config, previous);
@@ -298,10 +319,10 @@ async function save(app: App, user: User, input: ConnectionInput, existingId?: s
       );
     }
     if (input.grants.length) {
-      await client.query("INSERT INTO access_grants (connection_id,user_id) SELECT $1,unnest($2::uuid[])", [
-        id,
-        [...new Set(input.grants)],
-      ]);
+      await client.query(
+        `INSERT INTO access_grants (connection_id,user_id) SELECT $1,${sql(client, "unnest($2::uuid[])", "value FROM json_each($2)")}`,
+        [id, [...new Set(input.grants)]],
+      );
     }
     if (credentials && Object.keys(credentials).length) {
       await putSecret(client, app.vault, user.id, id, credentials);
@@ -318,7 +339,7 @@ async function save(app: App, user: User, input: ConnectionInput, existingId?: s
 async function disconnect(app: App, ownerId: string, id: string) {
   // Reserve first. No other resolver can now read, refresh, replace or re-enable this grant.
   const connection = await transaction(app.db, async (client) => {
-    const current = await resolve(client, app.vault, ownerId, id, undefined, true);
+    const current = await resolve(client, app, ownerId, id, undefined, true);
     await client.query(
       `UPDATE connections SET revision=revision+1,access_revision=access_revision+1,status='disconnecting',updated_at=now()
       WHERE id=$1 AND owner_id=$2`,
@@ -361,8 +382,8 @@ export const registerConnectionRoutes: Register = (api, app) => {
     const { q, kind } = pageSchema.extend({ kind: connectionKind.optional() }).parse(request.query);
     return page<Connection>(
       app.db,
-      `SELECT ${columns} FROM connections c WHERE ${access}
-      AND ($2::text IS NULL OR c.kind=$2) AND c.name ILIKE $3 ORDER BY c.name,c.id`,
+      `SELECT ${columns(app.db)} FROM connections c WHERE ${access}
+      AND (c.kind=$2 OR $2 IS NULL) AND c.name ${like(app.db)} $3 ORDER BY c.name,c.id`,
       [request.user.id, kind, `%${q}%`],
       request.query,
     );
@@ -398,13 +419,13 @@ export const registerConnectionRoutes: Register = (api, app) => {
     const { id } = params.parse(request.params);
     await transaction(app.db, async (client) => {
       const { rows } = await client.query<Connection>(
-        `SELECT ${columns} FROM connections c
-        WHERE ${access} AND c.id=$2 FOR UPDATE OF c`,
+        `SELECT ${columns(client)} FROM connections c
+        WHERE ${access} AND c.id=$2 ${lock(client, "FOR UPDATE OF c")}`,
         [request.user.id, id],
       );
       const connection = rows[0];
       if (!connection) throw notFound();
-      if (connection.ownerId !== request.user.id) throw forbidden();
+      if (connection.ownerId !== request.user.id || connection.managed) throw forbidden();
       if (connection.status === "disconnecting") throw conflict("Disconnect is in progress");
       if (connection.kind === "strava" || connection.kind === "endurain") {
         const unresolved = await client.query(
@@ -443,7 +464,7 @@ export async function rotateCredentials(app: Pick<App, "db" | "vault">): Promise
   await transaction(app.db, async (client) => {
     const rows = await client.query<{ id: string; owner_id: string; ciphertext: string }>(
       `SELECT c.id,c.owner_id,s.ciphertext FROM connections c JOIN credentials s
-       ON s.connection_id=c.id ORDER BY c.id FOR UPDATE`,
+       ON s.connection_id=c.id ORDER BY c.id ${lock(client)}`,
     );
     for (const row of rows.rows) {
       const value = app.vault.open(binding(row.owner_id, row.id), row.ciphertext);

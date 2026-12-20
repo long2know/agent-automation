@@ -70,7 +70,12 @@ function enabled(connection: Connection, tool: string) {
   return connection.config.enabledTools?.includes(tool) === true;
 }
 
-export async function discover(app: App, ownerId: string, grants?: ToolGrant[]): Promise<ToolDefinition[]> {
+export async function discover(
+  app: App,
+  ownerId: string,
+  grants?: ToolGrant[],
+  scope?: "native",
+): Promise<ToolDefinition[]> {
   if (grants?.length === 0) return [];
   const connections = (await app.connections.list(ownerId)).filter(
     (c) => c.status !== "disconnected" && c.status !== "disconnecting",
@@ -90,13 +95,20 @@ export async function discover(app: App, ownerId: string, grants?: ToolGrant[]):
     }
     offered.push({ ...tool, description });
   }
-  for (const { definition } of registry(app).values()) {
+  for (const { definition, connector } of registry(app).values()) {
     if (!definition.connectionKind) offer(definition);
     else
       for (const connection of connections) {
-        if (connection.kind === definition.connectionKind) offer(bind(definition, connection));
+        if (connection.kind !== definition.connectionKind) continue;
+        const bound = bind(definition, connection);
+        if (connector.supportedModels) {
+          bound.supportedModels = connector.supportedModels(connection);
+          if (!bound.supportedModels.length) continue;
+        }
+        offer(bound);
       }
   }
+  if (scope === "native") return offered;
   for (const connection of connections) {
     if (
       connection.kind !== "mcp" ||
@@ -173,7 +185,7 @@ async function prepare(
   }
   if (definition.name === "automations.run") {
     const { rows } = await app.db.query<{ name: string; revision: string }>(
-      "SELECT name,updated_at::text AS revision FROM automations WHERE owner_id=$1 AND id=$2",
+      "SELECT name,CAST(updated_at AS text) AS revision FROM automations WHERE owner_id=$1 AND id=$2",
       [ownerId, call.input.automationId],
     );
     if (!rows[0]) throw notFound();

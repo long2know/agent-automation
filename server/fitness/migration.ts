@@ -1,8 +1,7 @@
-import type { PoolClient } from "pg";
 import { z } from "zod";
 import { type Activity, activitySchema, type MigrationResult } from "../../shared/index.js";
-import type { App } from "../core.js";
-import { audit, transaction } from "../db.js";
+import type { App, DbClient } from "../core.js";
+import { audit, inList, lock, sql, transaction } from "../db.js";
 import { conflict, invalid } from "../errors.js";
 import {
   type Accounts,
@@ -146,7 +145,7 @@ function checkInactive(row: Stored) {
 }
 
 async function mergeExisting(
-  client: PoolClient,
+  client: DbClient,
   scope: Accounts,
   records: Map<string, LegacyRecord>,
   result: MigrationResult,
@@ -156,11 +155,13 @@ async function mergeExisting(
     `
     SELECT r.id,r.source_account,r.strava_id,r.status,r.file_hash,lower(r.job_id) AS job_id,
       lower(r.activity_id) AS activity_id,
-      EXISTS(SELECT FROM executions e WHERE e.id=r.execution_id AND e.finished_at IS NULL) AS active
+      EXISTS(SELECT 1 FROM executions e WHERE e.id=r.execution_id AND e.owner_id=r.owner_id
+        AND e.finished_at IS NULL) AS ${sql(client, "active", '"bool:active"')}
     FROM sync_records r WHERE r.owner_id=$1 AND r.destination_account=$2 AND
-      ((r.source_account=$3 AND r.strava_id=ANY($4::text[]))
-        OR lower(r.job_id)=ANY($5::text[]) OR lower(r.activity_id)=ANY($6::text[]))
-    ORDER BY r.id FOR UPDATE OF r`,
+      ((r.source_account=$3 AND r.strava_id${inList(client, "$4", "text")})
+        OR lower(r.job_id)${inList(client, "$5", "text")}
+        OR lower(r.activity_id)${inList(client, "$6", "text")})
+    ORDER BY r.id ${lock(client, "FOR UPDATE OF r")}`,
     [
       scope.ownerId,
       scope.destinationAccount,
@@ -221,10 +222,25 @@ async function mergeExisting(
     await client.query(
       `UPDATE sync_records SET status='needs_reconciliation',updated_at=now(),
       error='Conflicting historical import evidence; verify the destination'
-      WHERE owner_id=$1 AND id=ANY($2::uuid[])`,
+      WHERE owner_id=$1 AND id${inList(client, "$2")}`,
       [scope.ownerId, [...quarantine]],
     );
   }
+}
+
+function batchRows(client: DbClient) {
+  // SQLite requires a WHERE clause to disambiguate INSERT ... SELECT ... ON CONFLICT.
+  return sql(
+    client,
+    `jsonb_to_recordset($6::jsonb) AS r(
+      strava_id text,title text,activity jsonb,activity_id text,job_id text,job_route text,
+      idempotency_key text,status text
+    )`,
+    `(SELECT value->>'strava_id' AS strava_id,value->>'title' AS title,value->>'activity' AS activity,
+       value->>'activity_id' AS activity_id,value->>'job_id' AS job_id,value->>'job_route' AS job_route,
+       value->>'idempotency_key' AS idempotency_key,value->>'status' AS status
+      FROM json_each($6)) AS r WHERE true`,
+  );
 }
 
 export async function migrateState(
@@ -261,10 +277,7 @@ export async function migrateState(
          )
          SELECT $1,$2,$3,$4,$5,strava_id,title,activity,activity_id,job_id,job_route,idempotency_key,status,
            CASE WHEN status='needs_reconciliation' THEN 'Verify the previous import in Endurain' END
-         FROM jsonb_to_recordset($6::jsonb) AS r(
-           strava_id text,title text,activity jsonb,activity_id text,job_id text,job_route text,
-           idempotency_key text,status text
-         )
+         FROM ${batchRows(client)}
          ON CONFLICT (owner_id,source_account,destination_account,strava_id) DO UPDATE SET
            status=excluded.status,source_id=excluded.source_id,destination_id=excluded.destination_id,
            activity=coalesce(excluded.activity,sync_records.activity),

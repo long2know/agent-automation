@@ -1,11 +1,21 @@
+import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
-import { type Fields, fields, modelRef, type ToolDefinition, type Usage } from "../../shared/index.js";
+import {
+  type Fields,
+  fields,
+  type ModelRef,
+  modelRef,
+  settingsSchema,
+  type ToolDefinition,
+  type Usage,
+} from "../../shared/index.js";
 import type { ModelMessage, RunContext } from "../core.js";
-import { AppError, invalid } from "../errors.js";
+import { AppError, forbidden, invalid } from "../errors.js";
 import { assertSafeData } from "../tools/validation.js";
 import type { Profile } from "./profile.js";
 
 const ledgerKey = "runtime:usage";
+const receiptRetryMs = [20, 80];
 const count = z.int().nonnegative();
 const metric = count.max(2_147_483_647);
 export const usageSchema = modelRef.extend({
@@ -19,7 +29,12 @@ export const usageSchema = modelRef.extend({
 });
 const charges = z.record(
   z.string(),
-  z.strictObject({ tokens: count, tools: count, receipt: usageSchema.optional() }),
+  z.strictObject({
+    tokens: count,
+    tools: count,
+    receipt: usageSchema.optional(),
+    search: z.enum(["reserved", "charged"]).optional(),
+  }),
 );
 interface Scope {
   key: string;
@@ -37,16 +52,29 @@ export function exhausted(limit: string) {
   return new AppError(422, "budget_exhausted", `Agent ${limit} limit reached`);
 }
 
-export async function budgetFor(ctx: RunContext, profile: Profile, parent?: Budget): Promise<Budget> {
-  const { maxTokens, maxTurns, maxToolCalls } = profile.agent;
-  const scope = { key: `${ctx.key}:`, tokens: maxTokens, turns: maxTurns, tools: maxToolCalls };
+export function metering(raw: Usage, model: ModelRef, secrets: string[] = []) {
+  const usage = Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined));
+  assertSafeData(usage, secrets);
+  const parsed = usageSchema.safeParse(usage);
+  if (!parsed.success || usage.providerId !== model.providerId || usage.model !== model.model) {
+    throw invalid("The model returned an invalid response");
+  }
+  return parsed.data;
+}
+
+async function scopedBudget(
+  ctx: RunContext,
+  userLimit: number,
+  limits: Omit<Scope, "key">,
+  parent?: Budget,
+): Promise<Budget> {
   const prior = parent?.ledger ?? (await ctx.load(ledgerKey)) ?? {};
   assertSafeData(prior);
   const ledger = parent?.ledger ?? charges.parse(prior);
   const budget = {
     ledger,
-    executionLimit: Math.min(ctx.run.spec.maxTokens, profile.userLimit, parent?.executionLimit ?? Infinity),
-    scopes: [...(parent?.scopes ?? []), scope],
+    executionLimit: Math.min(ctx.run.spec.maxTokens, userLimit, parent?.executionLimit ?? Infinity),
+    scopes: [...(parent?.scopes ?? []), { key: `${ctx.key}:`, ...limits }],
   };
   if (!parent) {
     for (const [key, entry] of Object.entries(ledger)) {
@@ -56,16 +84,44 @@ export async function budgetFor(ctx: RunContext, profile: Profile, parent?: Budg
   return budget;
 }
 
+export function budgetFor(ctx: RunContext, profile: Profile, parent?: Budget): Promise<Budget> {
+  const { maxTokens, maxTurns, maxToolCalls } = profile.agent;
+  return scopedBudget(
+    ctx,
+    profile.userLimit,
+    { tokens: maxTokens, turns: maxTurns, tools: maxToolCalls },
+    parent,
+  );
+}
+
+export async function directSearchBudget(
+  ctx: RunContext,
+  model: ModelRef,
+): Promise<NonNullable<RunContext["modelBudget"]>> {
+  const { rows } = await ctx.app.db.query<{ settings: unknown }>(
+    "SELECT settings FROM users WHERE id=$1 AND enabled",
+    [ctx.run.ownerId],
+  );
+  if (!rows[0]) throw forbidden();
+  const { tokenLimit } = settingsSchema.parse(rows[0].settings);
+  // Each direct step gets its own search slot, never a new execution token allowance.
+  const budget = await scopedBudget(ctx, tokenLimit, { tokens: tokenLimit, turns: 0, tools: 0 });
+  if (Object.hasOwn(budget.ledger, `${ctx.key}:search`)) throw exhausted("web search");
+  return searchBudget(ctx, budget, model);
+}
+
 // Every delegate spends from its ancestors' budgets and every workflow step from the same run budget.
 export function remaining(budget: Budget) {
   let tokens = budget.executionLimit;
+  let searchKey: string | undefined;
   const scopes = budget.scopes.map((scope) => ({ ...scope }));
   for (const [key, cost] of Object.entries(budget.ledger)) {
     tokens -= cost.tokens;
+    if (cost.search && key.startsWith(scopes[0].key)) searchKey = key;
     for (const scope of scopes) {
       if (!key.startsWith(scope.key)) continue;
       scope.tokens -= cost.tokens;
-      scope.turns--;
+      if (!cost.search) scope.turns--;
       scope.tools -= cost.tools;
     }
   }
@@ -73,6 +129,7 @@ export function remaining(budget: Budget) {
     tokens: Math.min(tokens, ...scopes.map((scope) => scope.tokens)),
     tools: Math.min(...scopes.map((scope) => scope.tools)),
     turns: Math.min(...scopes.map((scope) => scope.turns)),
+    searchKey,
   };
 }
 
@@ -81,14 +138,27 @@ export function estimate(value: unknown): number {
   return Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 3);
 }
 
-export async function recordUsage(
-  ctx: RunContext,
-  budget: Budget,
-  key: string,
-  usage: Usage,
-  estimatedTokens: number,
-) {
-  if (Object.hasOwn(budget.ledger, key) && !budget.ledger[key].receipt) return;
+// A billed request must not be repeated. Retry only idempotent local writes, under the same key.
+async function persist(ctx: RunContext, write: () => Promise<void>) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await write();
+      return;
+    } catch (error) {
+      const delay = receiptRetryMs[attempt];
+      if (delay === undefined || ctx.signal.aborted || (error instanceof AppError && !error.retryable)) {
+        throw error;
+      }
+      await wait(delay, undefined, { signal: ctx.signal });
+    }
+  }
+}
+
+function saveLedger(ctx: RunContext, budget: Budget) {
+  return persist(ctx, () => ctx.save(ledgerKey, budget.ledger));
+}
+
+export async function insertUsage(ctx: RunContext, key: string, usage: Usage) {
   await ctx.app.db.query(
     `INSERT INTO usage_records (owner_id,execution_id,key,provider_id,model,input_tokens,output_tokens,
       cached_tokens,cost,limits,tool_calls,duration_ms)
@@ -108,8 +178,57 @@ export async function recordUsage(
       usage.durationMs,
     ],
   );
-  budget.ledger[key] = { tokens: estimatedTokens, tools: usage.toolCalls };
-  await ctx.save(ledgerKey, budget.ledger);
+}
+
+export async function recordUsage(
+  ctx: RunContext,
+  budget: Budget,
+  key: string,
+  usage: Usage,
+  estimatedTokens: number,
+) {
+  const prior = budget.ledger[key];
+  if (Object.hasOwn(budget.ledger, key) && !prior.receipt) return;
+  await persist(ctx, () => insertUsage(ctx, key, usage));
+  budget.ledger[key] = {
+    tokens: estimatedTokens,
+    tools: usage.toolCalls,
+    ...(prior?.search && { search: prior.search }),
+  };
+  await saveLedger(ctx, budget);
+}
+
+// The whole prompt, including delegates, shares one slot. A retry may resume only that exact call.
+export async function searchBudget(ctx: RunContext, budget: Budget, model: ModelRef) {
+  const { tokens, searchKey } = remaining(budget);
+  const key = `${ctx.key}:search`;
+  if (tokens < 1) throw exhausted("token");
+  if (searchKey && searchKey !== key) throw exhausted("web search");
+  if (!searchKey) {
+    budget.ledger[key] = { tokens: 0, tools: 0, search: "reserved" };
+    await saveLedger(ctx, budget);
+  }
+  return {
+    tokens,
+    async charge(raw: Usage) {
+      const prior = budget.ledger[key];
+      if (prior.search === "charged") {
+        if (prior.receipt) await recordUsage(ctx, budget, key, prior.receipt, prior.tokens);
+        return;
+      }
+      const usage = metering(raw, model);
+      // Hosted search adds tokens, not another agent call or turn.
+      usage.toolCalls = 0;
+      const spent =
+        usage.inputTokens === undefined || usage.outputTokens === undefined
+          ? Math.max(tokens, usage.inputTokens ?? 0, usage.outputTokens ?? 0)
+          : usage.inputTokens + usage.outputTokens;
+      budget.ledger[key] = { tokens: spent, tools: 0, search: "charged", receipt: usage };
+      await saveLedger(ctx, budget);
+      await recordUsage(ctx, budget, key, usage, spent);
+      if (spent > tokens) throw exhausted("token");
+    },
+  };
 }
 
 // Unlike a successful proposal, failed output must never be checkpointed. Stage only its
@@ -127,7 +246,7 @@ export async function recordFailure(
   while (Object.hasOwn(budget.ledger, `${prefix}${ordinal}`)) ordinal++;
   const key = `${prefix}${ordinal}`;
   budget.ledger[key] = { tokens, tools: usage.toolCalls, receipt: usage };
-  await ctx.save(ledgerKey, budget.ledger);
+  await saveLedger(ctx, budget);
   await recordUsage(ctx, budget, key, usage, tokens);
 }
 

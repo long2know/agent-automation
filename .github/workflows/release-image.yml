@@ -33,17 +33,19 @@ jobs:
           import { randomBytes } from "node:crypto";
           import { createApplication } from "./dist/server/app.js";
           import { loadConfig } from "./dist/server/config.js";
+          const { migrate } = await import("./dist/server/migrate.js");
           await import("./dist/server/worker.js");
           assert.notEqual(process.getuid(), 0);
-          const { api } = await createApplication(loadConfig({
-            DATABASE_URL: "postgresql://localhost/smoke",
+          const { api, app } = await createApplication(loadConfig({
             PUBLIC_ORIGIN: "http://localhost:3000",
             TRUSTED_PROXIES: "127.0.0.1",
             ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
             LOG_LEVEL: "silent",
           }));
           try {
+            await migrate(app.db);
             assert.equal((await api.inject("/health")).statusCode, 200);
+            assert.equal((await api.inject("/ready")).statusCode, 200);
             assert.match((await api.inject("/")).body, /Agent Automation/);
           } finally {
             await api.close();

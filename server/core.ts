@@ -1,5 +1,5 @@
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
-import type { Pool, PoolClient } from "pg";
+import type { QueryResultRow } from "pg";
 import type {
   AgentStep,
   AutomationInput,
@@ -41,8 +41,48 @@ export interface Config {
   workerConcurrency: number;
   uploadBytes: number;
   logLevel: string;
+  basePath?: string;
+  logoutUrl?: string;
+  proxySecret?: string;
+  requireProxySecret?: boolean;
+  azure?: {
+    config: ConnectionConfig & { endpoint: string; defaultModel: string; memoryModel: string };
+    apiKey: string;
+    users: string[];
+  };
+  azureCredit?: {
+    viewer: string;
+    monthlyUsd: number;
+    subscriptionId: string;
+    tenantId: string;
+    clientId: string;
+    clientSecret: string;
+  };
+  search?: {
+    enabled: boolean;
+    braveApiKey?: string;
+    braveMonthlyLimit: number;
+    endpoint?: string;
+  };
 }
-export type Db = Pool | PoolClient;
+export interface Queryable {
+  /** The native pg pool and its clients have no dialect property. */
+  readonly dialect?: "sqlite" | "postgres";
+  query<Row extends QueryResultRow = QueryResultRow>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: Row[]; rowCount: number | null }>;
+}
+export interface DbClient extends Queryable {
+  release(): void;
+  execScript?(script: string): void;
+}
+export interface Database extends Queryable {
+  connect(): Promise<DbClient>;
+  end(): Promise<void>;
+  on?(event: "error", listener: (error: Error) => void): unknown;
+}
+export type Db = Database | DbClient;
 export type Register = (api: FastifyInstance, app: App) => void;
 export interface Vault {
   seal(context: string, value: Credentials): string;
@@ -70,6 +110,11 @@ export interface RunContext {
   run: Run;
   signal: AbortSignal;
   key: string;
+  activeModel?: import("../shared/index.js").ModelRef;
+  modelBudget?: {
+    tokens: number;
+    charge(usage: Usage): Promise<void>;
+  };
   event(type: string, message: string, data?: unknown): Promise<void>;
   load(key: string): Promise<unknown>;
   save(key: string, value: unknown): Promise<void>;
@@ -85,7 +130,7 @@ export interface Enqueue {
   ancestry?: string[];
 }
 export interface Scheduler {
-  enqueue(app: App, request: Enqueue, client?: PoolClient): Promise<Execution>;
+  enqueue(app: App, request: Enqueue, client?: DbClient): Promise<Execution>;
   tick(app: App): Promise<void>;
   runNext(app: App, workerId: string, signal: AbortSignal): Promise<boolean>;
   cancel(app: App, ownerId: string, executionId: string): Promise<void>;
@@ -98,13 +143,14 @@ export interface ToolCall {
 }
 export interface NativeConnector {
   manifest: Manifest;
+  supportedModels?(connection: Connection): string[];
   execute(ctx: RunContext, call: ToolCall, connection?: ResolvedConnection): Promise<unknown>;
   test?(app: App, connection: ResolvedConnection, signal: AbortSignal): Promise<void>;
   disconnect?(app: App, connection: ResolvedConnection): Promise<void>;
 }
 export interface Tools {
   manifests(app: App, ownerId: string): Promise<Manifest[]>;
-  discover(app: App, ownerId: string, grants?: ToolGrant[]): Promise<ToolDefinition[]>;
+  discover(app: App, ownerId: string, grants?: ToolGrant[], scope?: "native"): Promise<ToolDefinition[]>;
   invoke(ctx: RunContext, call: ToolCall, grants?: ToolGrant[]): Promise<unknown>;
   test(app: App, connection: ResolvedConnection, signal: AbortSignal): Promise<void>;
   disconnect(app: App, connection: ResolvedConnection): Promise<void>;
@@ -125,6 +171,8 @@ export interface ModelRequest {
   maxTokens: number;
   messages: ModelMessage[];
   tools: ToolDefinition[];
+  /** Previously offered schemas for validating history only. Never register these for new calls. */
+  historyTools?: ToolDefinition[];
   outputSchema?: Fields;
   signal: AbortSignal;
   delta(text: string): Promise<void>;
@@ -154,7 +202,7 @@ export interface Notifications {
   deliver(app: App, signal: AbortSignal): Promise<void>;
 }
 export interface App {
-  db: Pool;
+  db: Database;
   config: Config;
   log: FastifyBaseLogger;
   vault: Vault;

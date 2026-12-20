@@ -1,5 +1,6 @@
 import { type Notification, pageSchema } from "../../shared/index.js";
 import type { Notifications, Register } from "../core.js";
+import { like } from "../db.js";
 import { notFound } from "../errors.js";
 import { page, params } from "../pages.js";
 import { finished, send } from "./outbox.js";
@@ -17,7 +18,7 @@ export const registerNotificationRoutes: Register = (api, app) => {
       app.db,
       `SELECT id,execution_id AS "executionId",channel_id AS "channelId",
          message,read,status,attempts,error,created_at AS "createdAt"
-       FROM notifications WHERE ${visible} AND message ILIKE $2 ORDER BY created_at DESC,id`,
+       FROM notifications WHERE ${visible} AND message ${like(app.db)} $2 ORDER BY created_at DESC,id`,
       [request.user.id, `%${q}%`],
       request.query,
     );

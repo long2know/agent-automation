@@ -86,8 +86,8 @@ test("only the owner can approve the exact tool call; restart and webhook retry 
   const deliver = () => fresh.app.notifications.deliver(fresh.app, AbortSignal.timeout(5_000));
   await deliver();
   const deferred = await fresh.app.db.query(
-    `SELECT 1 FROM notifications WHERE id=$1 AND status='pending' AND available_at>now()+interval '1 minute'`,
-    [note.id],
+    `SELECT 1 FROM notifications WHERE id=$1 AND status='pending' AND available_at>$2`,
+    [note.id, new Date(Date.now() + 60000)],
   );
   assert.equal(deferred.rowCount, 1);
   await fresh.app.db.query("UPDATE notifications SET available_at=now() WHERE id=$1", [note.id]);
@@ -138,8 +138,9 @@ test("dry runs, rejected or expired decisions and changes to an approved connect
     const pending = await propose();
     const path = `/approvals/${pending.id}`;
     if (scenario === "expired") {
-      await app.db.query("UPDATE approvals SET expires_at=now()-interval '1 second' WHERE id=$1", [
+      await app.db.query("UPDATE approvals SET expires_at=$2 WHERE id=$1", [
         pending.id,
+        new Date(Date.now() - 1000),
       ]);
       await alice.expect(409, "POST", path, { approve: true });
     } else {

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import type { PoolClient } from "pg";
 import { z } from "zod";
 import {
   type AgentStep,
@@ -14,8 +13,8 @@ import {
   reasoning,
 } from "../../shared/index.js";
 import { verifyModel } from "../connections.js";
-import type { App, Register, RunContext } from "../core.js";
-import { audit, transaction } from "../db.js";
+import type { App, Db, DbClient, Register, RunContext } from "../core.js";
+import { audit, like, lock, sql, transaction } from "../db.js";
 import { conflict, invalid, notFound } from "../errors.js";
 import { page, params } from "../pages.js";
 import { assertSafeData } from "../tools/validation.js";
@@ -27,10 +26,13 @@ const chat = z.strictObject({ ...promptFields, ...routing.partial().shape }).omi
 const chatKey = "chat";
 const historyLimit = 50;
 
-async function lockConversation(client: PoolClient, ownerId: string, id: string, agentId?: string) {
+// SQLite timestamps can tie within a millisecond; preserve insertion order across turns.
+const messageOrder = (db: Db) => `created_at DESC,${sql(db, "id", "rowid")} DESC`;
+
+async function lockConversation(client: DbClient, ownerId: string, id: string, agentId?: string) {
   const { rows } = await client.query<Routing>(
-    `SELECT model,reasoning FROM conversations WHERE owner_id=$1 AND id=$2 AND ($3::uuid IS NULL OR agent_id=$3)
-     FOR UPDATE`,
+    `SELECT model,reasoning FROM conversations WHERE owner_id=$1 AND id=$2 AND (agent_id=$3 OR $3 IS NULL)
+     ${lock(client)}`,
     [ownerId, id, agentId],
   );
   if (!rows[0]) throw notFound();
@@ -54,9 +56,9 @@ async function verifiedModel(app: App, ownerId: string, input: z.infer<typeof ch
 }
 
 // Workflow steps can use a session without making it the execution's chat conversation.
-async function assertIdle(client: PoolClient, ownerId: string, id: string, currentRun?: string) {
+async function assertIdle(client: DbClient, ownerId: string, id: string, currentRun?: string) {
   const active = await client.query(
-    `SELECT 1 FROM executions e WHERE e.owner_id=$1 AND e.id IS DISTINCT FROM $3::uuid
+    `SELECT 1 FROM executions e WHERE e.owner_id=$1 AND e.id IS DISTINCT FROM $3
       AND e.status IN ('queued','running','waiting','approval')
       AND (e.conversation_id=$2 OR EXISTS (
         SELECT 1 FROM messages m WHERE m.owner_id=$1 AND m.conversation_id=$2 AND m.execution_id=e.id
@@ -67,7 +69,7 @@ async function assertIdle(client: PoolClient, ownerId: string, id: string, curre
 }
 
 async function createSession(
-  client: PoolClient,
+  client: DbClient,
   ownerId: string,
   agentId: string,
   title: string,
@@ -82,7 +84,7 @@ async function createSession(
 }
 
 async function writeMessage(
-  client: PoolClient,
+  client: DbClient,
   {
     ownerId,
     conversationId,
@@ -124,7 +126,7 @@ async function enqueueChat(app: App, ownerId: string, body: unknown): Promise<Ch
   const model = await verifiedModel(app, ownerId, input);
   return transaction(app.db, async (client) => {
     const { rows } = await client.query<{ config: unknown }>(
-      "SELECT config FROM agents WHERE owner_id=$1 AND id=$2 FOR SHARE",
+      `SELECT config FROM agents WHERE owner_id=$1 AND id=$2 ${lock(client, "FOR SHARE")}`,
       [ownerId, input.agentId],
     );
     if (!rows[0]) throw notFound();
@@ -153,6 +155,7 @@ async function enqueueChat(app: App, ownerId: string, body: unknown): Promise<Ch
       prompt: input.prompt,
       ...(model && { model }),
       ...(effort && { reasoning: effort }),
+      ...(input.webSearch && { webSearch: input.webSearch }),
     };
     const spec = automationSchema.parse({
       type: "agent",
@@ -197,8 +200,8 @@ export async function openSession(ctx: RunContext, step: AgentStep, agentName: s
     const { rows } = await client.query<Pick<Message, "role" | "content">>(
       `SELECT role,content FROM messages
        WHERE owner_id=$1 AND conversation_id=$2
-         AND (execution_id IS DISTINCT FROM $3::uuid OR step_key<>$4)
-       ORDER BY created_at DESC,id DESC LIMIT $5`,
+         AND (execution_id IS DISTINCT FROM $3 OR step_key<>$4)
+       ORDER BY ${messageOrder(client)} LIMIT $5`,
       [ownerId, conversationId, executionId, stepKey, historyLimit],
     );
     return { conversationId, history: rows.reverse() };
@@ -227,7 +230,7 @@ export const registerChatRoutes: Register = (api, app) => {
       app.db,
       `SELECT id,owner_id AS "ownerId",agent_id AS "agentId",title,model,reasoning,
         created_at AS "createdAt",updated_at AS "updatedAt" FROM conversations
-       WHERE owner_id=$1 AND title ILIKE $2 ORDER BY updated_at DESC,id`,
+       WHERE owner_id=$1 AND title ${like(app.db)} $2 ORDER BY updated_at DESC,id`,
       [request.user.id, `%${q}%`],
       request.query,
     );
@@ -241,8 +244,8 @@ export const registerChatRoutes: Register = (api, app) => {
     return page<Message>(
       app.db,
       `SELECT id,conversation_id AS "conversationId",execution_id AS "executionId",role,content,
-        created_at AS "createdAt" FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND content ILIKE $3
-       ORDER BY created_at DESC,id DESC`,
+        created_at AS "createdAt" FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND content ${like(app.db)} $3
+       ORDER BY ${messageOrder(app.db)}`,
       [...args, `%${q}%`],
       request.query,
     );

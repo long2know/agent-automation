@@ -4,6 +4,7 @@ import Fastify from "fastify";
 import { settingsSchema } from "../../shared/index.js";
 import type { App, Connections, ResolvedConnection } from "../core.js";
 import { AppError, conflict } from "../errors.js";
+import { sqlite } from "../sqlite.js";
 import { githubToken } from "./github.js";
 import { providers, registerProviderRoutes } from "./index.js";
 
@@ -69,15 +70,17 @@ function fixture(t: TestContext, ...responses: Response[]) {
       throw new Error("unexpected list");
     },
   };
+  const db = sqlite(":memory:");
+  t.after(() => db.end());
+  t.mock.method(db, "query", async (_sql: string, values: unknown[]) => {
+    assert.deepEqual(values, ["owner", "copilot.authorized", state.id, {}]);
+    return { rows: [], rowCount: 1 };
+  });
   const app = {
     config: { githubClientId: "Iv1.test", githubClientSecret: "test-secret" },
     providers,
     connections,
-    db: {
-      async query(_sql: string, values: unknown[]) {
-        assert.deepEqual(values, ["owner", "copilot.authorized", state.id, {}]);
-      },
-    },
+    db,
   } as App;
   const api = Fastify();
   t.after(() => api.close());

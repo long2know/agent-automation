@@ -1,8 +1,10 @@
+import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import ipaddr from "ipaddr.js";
 import { settingsSchema, type User } from "../shared/index.js";
 import type { App } from "./core.js";
 import { AppError, forbidden } from "./errors.js";
+import { syncAzure } from "./managed.js";
 
 export function trustedPeer(remote: string | undefined, proxies: string[]): boolean {
   if (!remote || !ipaddr.isValid(remote)) return false;
@@ -31,6 +33,17 @@ export function protect(api: FastifyInstance, app: App): void {
   api.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     if (!trustedPeer(request.raw.socket.remoteAddress, app.config.trustedProxies)) throw forbidden();
+    const supplied = request.headers["x-agent-automation-proxy-secret"];
+    if (app.config.requireProxySecret || supplied !== undefined) {
+      const expected = app.config.proxySecret;
+      if (
+        !expected ||
+        typeof supplied !== "string" ||
+        Buffer.byteLength(supplied) !== Buffer.byteLength(expected) ||
+        !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))
+      )
+        throw forbidden();
+    }
     if (
       !["HEAD", "GET"].includes(request.method) &&
       (request.headers.origin !== app.config.publicOrigin || request.headers["x-agent-automation"] !== "1")
@@ -54,6 +67,7 @@ export function protect(api: FastifyInstance, app: App): void {
     );
     const user = rows[0];
     if (!user.enabled) throw new AppError(403, "disabled", "This account has been disabled");
+    await syncAzure(app, user, uid);
     request.user = { ...user, settings: settingsSchema.parse(user.settings) };
   });
 }

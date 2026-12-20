@@ -19,13 +19,20 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: docker compose --env-file .env.example config --quiet
+      - name: Validate SQLite and PostgreSQL Compose configurations
+        run: |
+          AGENT_AUTOMATION_ENCRYPTION_KEY="$(openssl rand -base64 32)" docker compose --env-file .env.example config --quiet
+          docker compose -f docker-compose.postgres.yml --env-file .env.postgres.example config --quiet
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
       - run: npx playwright install --with-deps chromium
+      - name: Integration and subpath browser tests with temporary SQLite files
+        run: |
+          npm run test:integration
+          TEST_BASE_URL=/automation npm run test:e2e
       - name: Integration and browser tests with disposable PostgreSQL
         shell: bash
         run: |
@@ -42,12 +49,63 @@ jobs:
           npm run test:integration
           npm run test:e2e
 
+  sqlite-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AGENT_AUTOMATION_PRODUCTION_IMAGE: agent-automation:smoke
+      AGENT_AUTOMATION_PULL_POLICY: never
+      AGENT_AUTOMATION_BASE_URL: /automation
+      AGENT_AUTOMATION_PUBLIC_ORIGIN: https://automation.example.test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag agent-automation:smoke .
+      - name: Verify the single container, worker, subpath and durable SQLite file
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DOCKER_DATA="$RUNNER_TEMP"
+          AGENT_AUTOMATION_UID=$(id -u)
+          AGENT_AUTOMATION_GID=$(id -g)
+          AGENT_AUTOMATION_ENCRYPTION_KEY=$(openssl rand -base64 32)
+          echo "::add-mask::$AGENT_AUTOMATION_ENCRYPTION_KEY"
+          export AGENT_AUTOMATION_UID AGENT_AUTOMATION_GID AGENT_AUTOMATION_ENCRYPTION_KEY
+          mkdir -m 700 -p "$DOCKER_DATA/agent-automation/data"
+          trap 'docker compose down' EXIT
+          base=http://127.0.0.1:8931
+          start_stack() {
+            docker compose up --wait --wait-timeout 120
+            curl -fsS --max-time 10 "$base/ready" | jq -e '.status == "ready"'
+            curl -fsS --max-time 10 "$base/automation/" | grep -F '<base href="/automation/"'
+            test -s "$DOCKER_DATA/agent-automation/data/agent-automation.sqlite"
+          }
+          start_stack
+          run_id=$(curl -fsS --max-time 10 "$base/automation/api/tools/run" \
+            -H 'X-Authentik-Uid: synthetic-smoke' -H "Origin: $AGENT_AUTOMATION_PUBLIC_ORIGIN" \
+            -H 'X-Agent-Automation: 1' --json '{"name":"example.echo","input":{"text":"Hello"}}' |
+            jq -er '.id')
+          completed() {
+            curl -fsS --max-time 10 -H 'X-Authentik-Uid: synthetic-smoke' \
+              "$base/automation/api/executions/$run_id" | jq -e '.status == "succeeded"'
+          }
+          for attempt in {1..20}; do
+            if completed; then break; fi
+            sleep 1
+          done
+          completed
+          docker compose down
+          start_stack
+          completed
+
   compose-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       COMPOSE_PROJECT_NAME: smoke-${{ github.run_id }}-${{ github.run_attempt }}
-      COMPOSE_ENV_FILES: .env.example
+      COMPOSE_FILE: docker-compose.postgres.yml
+      COMPOSE_ENV_FILES: .env.postgres.example
       PUBLIC_ORIGIN: https://automation.example.test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

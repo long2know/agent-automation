@@ -208,7 +208,8 @@ my training summary. Report distance by sport, time and elevation; mark missing
 totals unknown.” Inspect the tool call and usage. Schedule the same prompt in
 an agent automation at `0 19 * * 0` (Sunday 7 PM), fresh session, `summary`
 notification policy. Only use exports you are authorized to share with the model.
-Workflows with agents cannot use Strava OAuth or direct Endurain tools.
+Workflows with agents or direct Azure Web IQ steps cannot use Strava OAuth
+or direct Endurain tools.
 
 **Review a summary before sending:** create a separate plain-text agent with
 no tools, memory or output schema. In **Workflows**, use these steps in order
@@ -247,7 +248,7 @@ in `ask` mode also request approval.
 - **Storage and keys:** credential encryption doesn't encrypt all activity,
   conversation or execution data. Protect disks, backups and logs. To
   [rotate the encryption key](deployment.md#rotate-secrets-and-upgrade), back up,
-  stop API and worker, prepend a new base64-encoded 32-byte key to the existing
-  comma-separated key ring and run `docker compose run --rm --no-deps api npm run rotate-keys`
-  with the database running. Only after success retire old active keys and
-  recreate both services. Keep earlier keys separately for older backups.
+  stop writers and prepend a new base64-encoded 32-byte key to the existing
+  comma-separated key ring. Follow the instructions for your Compose file.
+  Only after successful rotation retire the old active keys and recreate
+  the service. Keep earlier keys separately for older backups.

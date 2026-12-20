@@ -33,6 +33,7 @@ import {
   Navigate,
   Route,
   Routes,
+  useHref,
   useLinkClickHandler,
   useLocation,
   useNavigate,
@@ -167,11 +168,12 @@ const useStyles = makeStyles({
 function NavigationLink({ route, rail, close }: { route: Destination; rail: boolean; close: () => void }) {
   const styles = useStyles();
   const handle = useLinkClickHandler(route.path);
+  const href = useHref(route.path);
   const Icon = route.icon;
   const link = (
     <NavItem
       as="a"
-      href={route.path}
+      href={href}
       value={route.path}
       icon={<Icon className={styles.itemIcon} />}
       aria-label={route.label}
@@ -232,7 +234,8 @@ function Crumbs({ current }: { current?: Destination }) {
 export function Shell() {
   const styles = useStyles();
   const { user } = useSession();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const skip = useHref({ pathname, search, hash: "#main" });
   const navigate = useNavigate();
   const mobile = useMedia("(max-width: 55rem)");
   const small = useMedia("(max-width: 48rem)");
@@ -270,7 +273,7 @@ export function Shell() {
 
   return (
     <div className={styles.shell}>
-      <a href="#main" className={styles.skip}>
+      <a href={skip} className={styles.skip}>
         Skip to content
       </a>
       <NavDrawer

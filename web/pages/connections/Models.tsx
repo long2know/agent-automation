@@ -55,6 +55,8 @@ export function ModelCatalog({ provider, automatic }: { provider: Connection; au
           <Text weight="semibold">{model.name ?? model.id}</Text>
           {model.name && model.name !== model.id && <div>{model.id}</div>}
           <div className={ui.row}>
+            {model.id === provider.config.defaultModel && <Badge appearance="tint">Provider default</Badge>}
+            {model.id === provider.config.memoryModel && <Badge appearance="tint">Memory model</Badge>}
             <Badge appearance="tint">Streaming</Badge>
             <Badge appearance="outline">{model.tools ? "Tools" : "No tools"}</Badge>
             <Badge appearance="outline">
@@ -138,8 +140,8 @@ export function ModelCatalog({ provider, automatic }: { provider: Connection; au
 
 export function ModelBrowser({ providers }: { providers: Connection[] }) {
   const ui = useUiStyles();
-  const { user } = useSession();
-  const [id, setId] = useState(user.settings.model?.providerId ?? "");
+  const { user, azureDefault } = useSession();
+  const [id, setId] = useState((user.settings.model ?? azureDefault)?.providerId ?? "");
   const provider = providers.find((item) => item.id === id);
   return (
     <>
@@ -156,6 +158,7 @@ export function ModelBrowser({ providers }: { providers: Connection[] }) {
             {providers.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name} · {services[item.kind]}
+                {item.managed && " · Environment"}
               </option>
             ))}
           </Select>
@@ -163,7 +166,7 @@ export function ModelBrowser({ providers }: { providers: Connection[] }) {
         {provider && (
           <div className={ui.row}>
             <StatusBadge status={provider.status} />
-            <Link to={`?id=${provider.id}`}>Manage provider</Link>
+            <Link to={`?id=${provider.id}`}>{provider.managed ? "View provider" : "Manage provider"}</Link>
             {!available(provider) && <span>Resolve the connection status before discovering models.</span>}
           </div>
         )}
@@ -174,7 +177,7 @@ export function ModelBrowser({ providers }: { providers: Connection[] }) {
 }
 
 export function DefaultModel({ providers }: { providers: Connection[] }) {
-  const { user } = useSession();
+  const { user, azureDefault } = useSession();
   const model = user.settings.model;
   const provider = providers.find((item) => item.id === model?.providerId);
   const [confirm, setConfirm] = useState(false);
@@ -199,9 +202,16 @@ export function DefaultModel({ providers }: { providers: Connection[] }) {
     >
       <div>
         <Link to="/automations">Job overrides</Link> take priority over{" "}
-        <Link to="/agents">agent models and explicit fallbacks</Link>. Your default applies when neither the
-        job nor agent selects a model. Without it, only an authorized system default can be used. Manage your{" "}
-        <Link to="/settings">token budget</Link>.
+        <Link to="/agents">agent models and explicit fallbacks</Link>. If neither the job nor the agent
+        selects a model, your default applies first, then an authorized system default.
+        {azureDefault && (
+          <>
+            {" "}
+            If none is configured, managed Azure uses{" "}
+            <Link to={`?id=${azureDefault.providerId}`}>{azureDefault.model}</Link>.
+          </>
+        )}{" "}
+        Manage your <Link to="/settings">token budget</Link>.
         {user.admin && (
           <>
             {" "}
@@ -213,7 +223,7 @@ export function DefaultModel({ providers }: { providers: Connection[] }) {
         <ConfirmDialog
           open
           title="Clear your default model?"
-          message="Jobs and agents without a model override will use the authorized system default, if available."
+          message="Jobs and agents without a model override will use the authorized system default or managed Azure fallback, if available."
           busy={clear.isPending}
           error={clear.error}
           confirmLabel="Clear default"

@@ -11,7 +11,7 @@ import {
 import cronstrue from "cronstrue";
 import { useEffect, useId, useState } from "react";
 import { type Trigger, triggerSchema } from "../../../shared/index.js";
-import { api } from "../../api";
+import { api, basePath } from "../../api";
 import { useResource, useSession } from "../../hooks";
 import { ErrorState, FormField, useUiStyles } from "../../ui";
 import { AutomationField, Choice, DateTimeField, useEditorStyles } from "./Fields";
@@ -297,7 +297,9 @@ export function Schedule({
       )}
       {type === "webhook" && (
         <>
-          <div className={ui.code}>POST /api/automations/{jobId ?? "{id}"}/webhook</div>
+          <div className={ui.code}>
+            POST {basePath}/api/automations/{jobId ?? "{id}"}/webhook
+          </div>
           <span>
             Only enabled automations accept calls. Use an authenticated same-origin request with the header{" "}
             <code>X-Agent-Automation: 1</code>. This is not a public URL.
