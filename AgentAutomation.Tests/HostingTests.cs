@@ -50,6 +50,23 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public void KeyValidationRejectsWrongSizesAndReuseAcrossEncodings()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(32);
+        var hex = Convert.ToHexString(bytes);
+        var base64 = Convert.ToBase64String(bytes);
+        foreach (var invalid in new[] { hex[..^2], hex + "00", new string('z', 64), base64[..^1], $"{hex},{base64}" })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => Load(("AgentAutomation:EncryptionKey", invalid)));
+            Assert.DoesNotContain(invalid, error.Message);
+        }
+        Assert.Throws<InvalidOperationException>(() => Load(("AgentAutomation:EncryptionKey", base64),
+            ("AgentAutomation:Auth:ProxySecret", hex)));
+        Assert.Throws<InvalidOperationException>(() => Load(("AgentAutomation:EncryptionKey", hex),
+            ("AgentAutomation:Auth:ProxySecret", base64)));
+    }
+
+    [Fact]
     public void DeploymentNamesSelectBothRolesWithoutDuplicateSettingsOrARequiredOrigin()
     {
         var settings = Load(("AgentAutomation:Azure:ResourceName", "example"),
@@ -153,7 +170,9 @@ public sealed class HostingTests
                 runId = (await queued.Content.ReadFromJsonAsync<JsonObject>()).Str("id");
             }
             var next = RandomNumberGenerator.GetBytes(32);
-            await using (var host = await TestApp.CreateAsync(settings with { Keys = [next, .. settings.Keys] }))
+            var rotation = Load(("AgentAutomation:EncryptionKey",
+                $"{Convert.ToHexStringLower(next)},{Convert.ToBase64String(settings.Keys[0])}"));
+            await using (var host = await TestApp.CreateAsync(settings with { Keys = rotation.Keys }))
                 await host.App.Connections.RotateAsync(default);
             await using (var host = await TestApp.CreateAsync(settings with { Keys = [next] }))
             {

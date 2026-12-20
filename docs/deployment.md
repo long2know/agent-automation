@@ -23,7 +23,9 @@ separate API and worker services.
    Change the owner if using `AGENT_AUTOMATION_UID`/`AGENT_AUTOMATION_GID`.
    Use a local disk with reliable file locks, not NFS or a shared folder.
 3. Set the following values, replacing the last one with the output of
-   `openssl rand -base64 32`. Keep that key across restarts and upgrades.
+   `openssl rand -base64 32` or `openssl rand -hex 32`. Both generate 32 random
+   bytes. Paste the complete value (44 Base64 characters including the final
+   `=`, or 64 hexadecimal characters). Keep it across restarts and upgrades.
 
 ```dotenv
 DOCKER_DATA=/srv/docker
@@ -142,7 +144,7 @@ credit reporting and search.
 | `ALLOWED_ORIGINS` | Comma-separated exact **outbound** HTTPS origins, e.g. `https://resource.openai.azure.com,https://fitness.example.com`. No paths or wildcards. Empty denies configurable destinations. Not a CORS setting. |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` | Keep `db:5432` for the bundled service. On a new volume, `deploy/init-db.sql` creates a non-superuser login owning the application database. Choose the login and database names before first start. |
 | `PGPASSWORD_FILE`, `POSTGRES_PASSWORD_FILE` | Separate application and bootstrap `postgres` passwords. Never use the cluster administrator as `PGUSER`. |
-| `ENCRYPTION_KEYS_FILE` | Comma-separated, standard base64-encoded 32-byte keys. The first encrypts new records; retain old keys for decryption until rotation finishes. |
+| `ENCRYPTION_KEYS_FILE` | Comma-separated 32-byte keys in standard Base64 or hexadecimal. The first encrypts new records; retain old keys for decryption until rotation finishes. |
 | `HOST`, `PORT` | Container listener `0.0.0.0:3000`. Match the nginx upstream to the published host port (8931 by default; split stack 3000). |
 | `WORKER_CONCURRENCY`, `UPLOAD_BYTES` | Per-worker parallelism 1–16 (default 4); per-file limit 1–67,108,864 bytes (default 16 MiB). Allow extra space for multipart fields at the proxy. |
 | `LOG_LEVEL` | `debug`, `info` (default), `warn`, `error` or `silent`. Protect logs as private data. |

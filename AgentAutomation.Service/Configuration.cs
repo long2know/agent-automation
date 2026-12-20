@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Npgsql;
 
@@ -47,6 +48,31 @@ internal sealed class Configuration(IConfiguration source)
 
     private static string[] Parts(string? value) =>
         value?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [];
+
+    private static byte[]? DecodeKey(string value)
+    {
+        Span<byte> bytes = stackalloc byte[32];
+        if (value.Length == bytes.Length * 2 && value.All(char.IsAsciiHexDigit))
+            return Convert.FromHexString(value);
+        return Convert.TryFromBase64String(value, bytes, out int length) && length == bytes.Length &&
+            Convert.ToBase64String(bytes) == value ? bytes.ToArray() : null;
+    }
+
+    private byte[][] EncryptionKeys()
+    {
+        var configured = Secret("EncryptionKey", "ENCRYPTION_KEYS", legacyName: "Copilot:EncryptionKey");
+        var keys = new List<byte[]>();
+        foreach (var value in Parts(configured))
+        {
+            var key = DecodeKey(value) ?? throw new InvalidOperationException(
+                "Each AGENT_AUTOMATION_ENCRYPTION_KEY entry must be 32 bytes encoded as 64 hex characters or standard Base64. For a new installation use openssl rand -base64 32.");
+            if (keys.Any(existing => CryptographicOperations.FixedTimeEquals(existing, key)))
+                throw new InvalidOperationException("List each encryption key only once, even when using different encodings");
+            keys.Add(key);
+        }
+        if (keys.Count == 0) throw new InvalidOperationException("Set a persistent AgentAutomation__EncryptionKey");
+        return keys.ToArray();
+    }
 
     private static string[] Users(string? value)
     {
@@ -173,18 +199,11 @@ internal sealed class Configuration(IConfiguration source)
         if (db == null && !Path.IsPathFullyQualified(path))
             throw new InvalidOperationException("Set an absolute SQLite file path");
         if (databaseOnly) return new() { DatabaseUrl = db, SqlitePath = path };
-        var keyText = Secret("EncryptionKey", "ENCRYPTION_KEYS", legacyName: "Copilot:EncryptionKey");
-        var keys = Parts(keyText).Select(value =>
-        {
-            Span<byte> bytes = stackalloc byte[32];
-            if (!Convert.TryFromBase64String(value, bytes, out int length) || length != 32 || Convert.ToBase64String(bytes) != value)
-                throw new InvalidOperationException("Each encryption key must be 32 bytes in standard base64");
-            return bytes.ToArray();
-        }).ToArray();
-        if (keys.Length == 0) throw new InvalidOperationException("Set a persistent AgentAutomation__EncryptionKey");
+        var keys = EncryptionKeys();
         var required = Flag("Auth:RequireProxySecret", "REQUIRE_PROXY_SECRET");
         var secret = Secret("Auth:ProxySecret", "PROXY_SECRET");
-        if ((required || secret != null) && (secret == null || !Regex.IsMatch(secret, "^[!-~]{32,512}$") || Parts(keyText).Contains(secret)))
+        if ((required || secret != null) && (secret == null || !Regex.IsMatch(secret, "^[!-~]{32,512}$") ||
+            DecodeKey(secret) is { } proxyKey && keys.Any(key => CryptographicOperations.FixedTimeEquals(key, proxyKey))))
             throw new InvalidOperationException("Configure a separate proxy secret with at least 32 characters");
         var peers = Get("Auth:TrustedProxies", "TRUSTED_PROXIES");
         var trusted = peers == null ? (required ? [] : LocalPeers()) : Parts(peers);

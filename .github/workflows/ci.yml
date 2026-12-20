@@ -75,7 +75,7 @@ jobs:
           export DOCKER_DATA="$RUNNER_TEMP"
           AGENT_AUTOMATION_UID=$(id -u)
           AGENT_AUTOMATION_GID=$(id -g)
-          AGENT_AUTOMATION_ENCRYPTION_KEY=$(openssl rand -base64 32)
+          AGENT_AUTOMATION_ENCRYPTION_KEY=$(openssl rand -hex 32)
           echo "::add-mask::$AGENT_AUTOMATION_ENCRYPTION_KEY"
           export AGENT_AUTOMATION_UID AGENT_AUTOMATION_GID AGENT_AUTOMATION_ENCRYPTION_KEY
           mkdir -m 700 -p "$DOCKER_DATA/agent-automation/data"

@@ -19,7 +19,8 @@ an HTTPS reverse proxy and an existing Authentik installation.
 
 Use [docker-compose.yml](docker-compose.yml) with the published
 `ghcr.io/long2know/agent-automation:latest` image. For a **new installation**,
-create a private `.env` next to it. Generate the key once with `openssl rand -base64 32`.
+create a private `.env` next to it. Generate a separate key once with
+`openssl rand -base64 32` or `openssl rand -hex 32`. Keep it across upgrades.
 
 ```dotenv
 DOCKER_DATA=/srv/docker
