@@ -49,7 +49,8 @@ internal sealed class App
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
             uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 || value.Contains('\\'))
             throw Invalid("Use HTTPS without credentials, query or fragment");
-        if (!Config.AllowedOrigins.Contains(uri.GetLeftPart(UriPartial.Authority), StringComparer.OrdinalIgnoreCase))
+        if (Config.AllowedOrigins.Length > 0 &&
+            !Config.AllowedOrigins.Contains(uri.GetLeftPart(UriPartial.Authority), StringComparer.OrdinalIgnoreCase))
             throw new AppError(403, "origin_not_allowed", "This service origin has not been approved by the operator");
         return uri;
     }

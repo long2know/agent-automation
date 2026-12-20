@@ -67,8 +67,8 @@ For `needs_reconciliation`, verify the destination before starting another run.
 
 ## Remote MCP
 
-1. Have the operator allow the exact HTTPS origin in `ALLOWED_ORIGINS`. Provide the
-   Streamable HTTP endpoint in a connection of kind `mcp`. No embedded credentials,
+1. Provide the HTTPS Streamable HTTP endpoint in a connection of kind `mcp`.
+   If the operator sets `ALLOWED_ORIGINS`, it must include the exact origin. No embedded credentials,
    query, fragment, redirects, local subprocesses or user-supplied startup commands.
    Endpoint paths and bearer tokens are private; do not put them in labels or prompts.
 2. Test via `POST /api/connections/:id/test`. The SDK opens a session and lists tools.

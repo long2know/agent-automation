@@ -67,6 +67,14 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public void AnEmptyComposeSettingDoesNotEraseAnExplicitLegacyOriginRestriction()
+    {
+        var settings = Load(("AgentAutomation:AllowedOrigins", ""), ("ALLOWED_ORIGINS", "https://fitness.example.test/"));
+        Assert.Equal("https://fitness.example.test", Assert.Single(settings.AllowedOrigins));
+        Assert.Throws<InvalidOperationException>(() => Load(("AgentAutomation:AllowedOrigins", " , ")));
+    }
+
+    [Fact]
     public void DeploymentNamesSelectBothRolesWithoutDuplicateSettingsOrARequiredOrigin()
     {
         var settings = Load(("AgentAutomation:Azure:ResourceName", "example"),

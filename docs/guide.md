@@ -10,7 +10,7 @@ holds the accounts a tool can use. An **agent** combines instructions, a model
 and explicit permissions. **Skills** provide reusable instructions, not access.
 An **automation** defines when to run a job or a workflow of ordered steps.
 
-For webhook and MCP connections, enter the full approved HTTPS URL. The path
+For webhook and MCP connections, enter the full HTTPS URL. The path
 is encrypted and hidden on edit; saving the displayed origin keeps it. Use a
 new connection to change the endpoint. After disconnecting, re-enter the full
 URL and any credentials to reconnect.
@@ -70,16 +70,19 @@ not explicit sends. A second Authentik user should see a separate history.
 
 ### Connect the accounts
 
-1. After [one-time server setup](deployment.md#strava-sign-in-and-endurain),
-   select **Fitness → Connect with Strava**. Confirm the connection name,
+1. For **no app registration**, choose **Fitness → Add Strava → User-supplied
+   exports** and enter a stable athlete ID. Supply the original recordings and
+   metadata in Fitness. Scheduled runs process staged files; they do not sign
+   in to the Strava website or download files from your browser.
+   For optional API discovery, after [one-time server setup](deployment.md#strava-sign-in-and-endurain),
+   select **Fitness → Connect with Strava** instead. Confirm the connection name,
    sign in on Strava in the same tab and allow activity access, including
    private activities. You return to the connection with your athlete ID
    filled in. The server exchanges the one-time code, encrypts the tokens
    and renews access when a job needs it, even with the browser closed.
    If Strava revokes access, choose **Reauthorize Strava** on that connection.
-   OAuth provides metadata, **not original recordings**. To work without
-   OAuth, select **User-supplied exports** and enter your stable athlete ID.
-2. Select **Add Endurain** and enter the approved HTTPS origin and a stable
+   OAuth provides metadata, **not original recordings**.
+2. Select **Add Endurain** and enter the server's HTTPS origin and a stable
    destination account ID. **Open Endurain security settings** and create an
    [API key](https://docs.endurain.com/integrate/api-keys/) with `activities:read`,
    `activities:upload` and `activities:write`. Enter it once in the connection,
@@ -257,7 +260,7 @@ in `ask` mode also request approval.
   live updates disable SSE buffering at every proxy. Inspect the execution ID,
   steps and request ID instead of sharing prompts, files or credentials.
 - **Missing message:** check quiet hours, completion policy and delivery status.
-  A queued webhook isn't confirmed delivery. Configure an approved HTTPS
+  A queued webhook isn't confirmed delivery. Configure an HTTPS
   receiver that deduplicates by `Idempotency-Key`; delivery may be retried.
 - **Storage and keys:** credential encryption doesn't encrypt all activity,
   conversation or execution data. Protect disks, backups and logs. To

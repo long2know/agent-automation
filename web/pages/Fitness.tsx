@@ -101,7 +101,7 @@ function Workspace({ connections }: { connections: Connection[] }) {
           Exports use your supplied metadata.{" "}
           {stravaEnabled
             ? "OAuth discovers metadata only; Strava API data cannot be used in AI workflows."
-            : "Strava OAuth is disabled here."}{" "}
+            : "No Strava app registration is needed for exports."}{" "}
           New imports require an original file; metadata is never used to reconstruct one. If you synced
           before, import state.json first to avoid duplicates.
         </div>

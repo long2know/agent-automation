@@ -215,14 +215,21 @@ test("exports remain available without Strava registration and Endurain defaults
   await page.goto(`${portal}/connections?new=strava`);
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByLabel("Authentication")).toHaveValue("export");
+  await expect(drawer.getByText(/without registering an app/)).toBeVisible();
+  await drawer.getByText("Optional: enable Strava API discovery").click();
   await expect(drawer.getByText(/AGENT_AUTOMATION_STRAVA_CLIENT_ID/)).toBeVisible();
   await page.goto(`${portal}/connections?new=endurain`);
   await expect(drawer.getByLabel("Authentication")).toHaveValue("key");
-  await drawer.getByLabel("Service URL").fill("https://models.example.test/api/v1");
+  await drawer.getByLabel("Service URL").fill("https://fitness.example.test");
   await expect(drawer.getByRole("link", { name: "Open Endurain security settings" })).toHaveAttribute(
     "href",
-    "https://models.example.test/settings/security?tab=sessions",
+    "https://fitness.example.test/settings/security?tab=sessions",
   );
+  await drawer.getByLabel("Account ID").fill("my-endurain");
+  await drawer.getByLabel("API key").fill("synthetic-endurain-key");
+  await drawer.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(drawer.getByRole("button", { name: "Test connection" })).toBeVisible();
+  await expect(drawer.getByText("my-endurain")).toBeVisible();
 });
 
 test("historical exports are previewed before migration and excluded from new imports", async ({

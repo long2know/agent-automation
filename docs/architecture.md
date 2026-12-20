@@ -39,8 +39,9 @@ leave it disabled if your intended storage, processing or transfer is not permit
   Group membership controls administration. Every user-owned query binds the internal
   user UUID, including background work. Shared and system connections need explicit grants.
   Credentials are separate encrypted records, never serialized as public connection objects.
-- Configuration comes from `AgentAutomation.Service/Configuration.cs`. Only operators authorize external HTTPS
-  origins. Don't follow redirects or accept user-supplied executable commands. Use `AppError`
+- Configuration comes from `AgentAutomation.Service/Configuration.cs`. Configurable services require
+  HTTPS. An optional operator origin list restricts both connection setup and execution.
+  Don't follow redirects or accept user-supplied executable commands. Use `AppError`
   for safe public errors. Use structured log fields for identifiers, never bodies or headers.
 - Migrations are checksummed and transactional. PostgreSQL uses `migrations/`,
   an advisory lock, JSONB, `timestamptz` and row locking. SQLite uses
@@ -111,5 +112,5 @@ Fitness steps use `fitness.previewSync` and `fitness.syncActivities`, the source
 and `SyncInput` (including `destinationId`); output `SyncResult`. Tool invocations use
 the same execution detail screen as scheduled runs. Providers use connection kinds
 `azure`, `ollama` and `copilot`; OAuth tokens and device state are not client configuration.
-The `webhook` kind uses an approved endpoint and optional bearer token. No provider
+The `webhook` kind uses an HTTPS endpoint and optional bearer token. No provider
 or destination is inferred from display names.

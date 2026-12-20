@@ -91,6 +91,16 @@ internal sealed class Configuration(IConfiguration source)
         return uri.GetLeftPart(UriPartial.Authority);
     }
 
+    private string[] AllowedOrigins()
+    {
+        var configured = source["AgentAutomation:AllowedOrigins"];
+        if (string.IsNullOrWhiteSpace(configured)) configured = source["ALLOWED_ORIGINS"];
+        if (string.IsNullOrWhiteSpace(configured)) return [];
+        var origins = Parts(configured).Select(value => Origin(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (origins.Length == 0) throw new InvalidOperationException("Specify HTTPS origins or leave ALLOWED_ORIGINS empty");
+        return origins;
+    }
+
     private string? DatabaseUrl()
     {
         var direct = Secret("DatabaseUrl", "DATABASE_URL");
@@ -239,7 +249,7 @@ internal sealed class Configuration(IConfiguration source)
             RequireProxySecret = required,
             ProxySecret = secret,
             AdminGroup = Get("Auth:AdminGroup", "ADMIN_GROUP") ?? "agent-automation-admins",
-            AllowedOrigins = Parts(Get("AllowedOrigins", "ALLOWED_ORIGINS")).Select(o => Origin(o)).Distinct().ToArray(),
+            AllowedOrigins = AllowedOrigins(),
             GitHubClientId = Get("Copilot:ClientId", "GITHUB_CLIENT_ID"),
             GitHubClientSecret = Secret("Copilot:ClientSecret", "GITHUB_CLIENT_SECRET"),
             AllowStravaApi = Flag("Strava:Enabled", "ALLOW_STRAVA_API"),

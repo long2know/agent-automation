@@ -45,7 +45,7 @@ function ServiceAddress({ form, connection }: FieldProps) {
       : "Use a new connection to change the service URL."
     : hidden && connection
       ? `Re-enter the full URL, including the path, at ${connection.config.endpoint}. Disconnect removed the encrypted path.`
-      : `Use an operator-approved HTTPS origin without credentials, query or fragment. ${
+      : `Use HTTPS without embedded credentials, a query or a fragment. ${
           hidden
             ? "Include the full path. It is encrypted and never displayed again."
             : "Enter the server origin only."
@@ -179,7 +179,7 @@ function guidance(kind: ConnectionKind, stravaEnabled: boolean, signingIn: boole
         return "Sign in on Strava and allow access to your activities. Scheduled jobs renew access automatically. Strava supplies metadata, not original files or data for AI workflows.";
       return stravaEnabled
         ? "Use your own exports, or select Sign in with Strava for automatic activity discovery."
-        : "Strava sign-in is disabled on this server. You can still use your own exports.";
+        : "Use your own Strava exports without registering an app. Upload original recordings in Fitness.";
     case "endurain":
       return "Use the Endurain account with permission to read, upload and update activities.";
     case "copilot":
@@ -272,8 +272,9 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
           >
             <div className={ui.muted}>{guidance(kind, stravaEnabled, auth === "oauth")}</div>
             {kind === "strava" && !stravaEnabled && user.admin && (
-              <MessageBar>
-                <MessageBarBody>
+              <details>
+                <summary>Optional: enable Strava API discovery</summary>
+                <div>
                   To enable sign-in,{" "}
                   <Link href="https://www.strava.com/settings/api" target="_blank" rel="noopener noreferrer">
                     register a Strava app
@@ -281,8 +282,8 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
                   with this portal’s hostname as the callback domain. Set
                   AGENT_AUTOMATION_ALLOW_STRAVA_API=true, AGENT_AUTOMATION_STRAVA_CLIENT_ID and
                   AGENT_AUTOMATION_STRAVA_CLIENT_SECRET in the server’s .env and recreate the container.
-                </MessageBarBody>
-              </MessageBar>
+                </div>
+              </details>
             )}
             <FormField label="Friendly name" required error={errors.name?.message}>
               <Input

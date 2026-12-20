@@ -39,7 +39,6 @@ export const test = base.extend<{
       BASE_URL: process.env.TEST_BASE_URL || "/",
       TRUSTED_PROXIES: "127.0.0.1",
       ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
-      ALLOWED_ORIGINS: "https://models.example.test",
       ...(strava && {
         AgentAutomation__Strava__Enabled: "true",
         AgentAutomation__Strava__ClientId: "42",

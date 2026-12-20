@@ -74,8 +74,8 @@ the catalog; workers recheck access before using the key.
 
 ### Personal or shared connections
 
-1. Add the exact HTTPS resource **origin** (for example `https://resource.openai.azure.com`) to
-   `ALLOWED_ORIGINS` for both API and worker. Use that origin as the connection endpoint.
+1. Use the HTTPS resource **origin** (for example `https://resource.openai.azure.com`) as the
+   connection endpoint. If `ALLOWED_ORIGINS` is configured, include that origin on both API and worker.
 2. Select `key` and supply `credentials.apiKey`, or `entra` and supply **all three** of
    `credentials.tenantId`, `credentials.clientId` (both GUIDs), and `credentials.clientSecret`.
    Grant the service principal the required Azure OpenAI data-plane role. The adapter uses

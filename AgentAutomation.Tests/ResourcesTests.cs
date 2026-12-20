@@ -30,6 +30,49 @@ public sealed class ResourcesTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndurainWorksWithoutAnOriginListAndExplicitListsStillRestrictConnections(bool restricted)
+    {
+        const string origin = "https://training.example.test";
+        var settings = TestApp.Settings() with { AllowedOrigins = restricted ? ["https://other.example.test"] : [] };
+        var calls = 0;
+        var handler = new Handler((request, _) =>
+        {
+            calls++;
+            Assert.Equal($"{origin}/api/v1/activities", request.RequestUri?.GetLeftPart(UriPartial.Path));
+            Assert.Equal("synthetic-endurain-key", Assert.Single(request.Headers.GetValues("X-API-Key")));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""") });
+        });
+        await using var test = await TestApp.CreateAsync(settings, handler);
+        var connection = J.Object(new
+        {
+            name = "Endurain",
+            kind = "endurain",
+            config = new { auth = "key", endpoint = origin, accountId = "my-endurain" },
+            credentials = new { token = "synthetic-endurain-key" }
+        });
+        var saved = await Send(test, HttpMethod.Post, "/connections", connection, restricted ? 403 : 201);
+        Assert.Equal(0, calls);
+        if (restricted)
+        {
+            Assert.Equal("origin_not_allowed", saved.Obj("error").Str("code"));
+            Assert.Empty(await test.App.Db.QueryAsync("SELECT 1 FROM credentials"));
+            return;
+        }
+        var result = await Send(test, HttpMethod.Post, $"/connections/{saved.Str("id")}/test");
+        Assert.Equal("connected", result.Str("status"));
+        Assert.Equal(1, calls);
+        foreach (var endpoint in new[] { "http://training.example.test", "https://user@training.example.test",
+            $"{origin}?key=value", $"{origin}#fragment" })
+        {
+            connection.Obj("config")["endpoint"] = endpoint;
+            await Send(test, HttpMethod.Post, "/connections", connection, 400);
+        }
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
     [InlineData("webhook")]
     [InlineData("mcp")]
     public async Task PrivateEndpointsSurvivePublicEditsAndKeyRotationWithoutExposingSecrets(string kind)

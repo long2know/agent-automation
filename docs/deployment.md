@@ -141,7 +141,7 @@ credit reporting and search.
 | `REQUIRE_PROXY_SECRET`, `PROXY_SECRET` | Use `true` to require `X-Agent-Automation-Proxy-Secret` and generate a separate secret with `openssl rand -hex 32`. Do not reuse the encryption key. A supplied header is always checked. |
 | `AUTHENTIK_LOGOUT_URL` | Same-origin or HTTPS sign-out URL. Defaults to `/outpost.goauthentik.io/sign_out` on the public origin. |
 | `ADMIN_GROUP` | Optional. Set `AGENT_AUTOMATION_ADMIN_GROUP` in `.env` only to change the default Authentik group `agent-automation-admins`. Exact group membership grants administration and, by default, access to managed Azure and Ollama. It is not a login requirement. |
-| `ALLOWED_ORIGINS` | Comma-separated exact **outbound** HTTPS origins, e.g. `https://resource.openai.azure.com,https://fitness.example.com`. No paths or wildcards. Empty denies configurable destinations. Not a CORS setting. |
+| `ALLOWED_ORIGINS` | Optional **outbound** restriction. Omitted or blank allows any valid HTTPS service origin. Set `AGENT_AUTOMATION_ALLOWED_ORIGINS` in the single-container `.env` to allow only the listed origins, e.g. `https://resource.openai.azure.com,https://fitness.example.com`. No paths or wildcards. Not a browser CORS setting. |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` | Keep `db:5432` for the bundled service. On a new volume, `deploy/init-db.sql` creates a non-superuser login owning the application database. Choose the login and database names before first start. |
 | `PGPASSWORD_FILE`, `POSTGRES_PASSWORD_FILE` | Separate application and bootstrap `postgres` passwords. Never use the cluster administrator as `PGUSER`. |
 | `ENCRYPTION_KEYS_FILE` | Comma-separated 32-byte keys in standard Base64 or hexadecimal. The first encrypts new records; retain old keys for decryption until rotation finishes. |
@@ -154,13 +154,18 @@ credit reporting and search.
 Outside this Compose stack the .NET processes also accept `DATABASE_URL`
 (prefer `DATABASE_URL_FILE` for a secret mount) instead of the `PG*` settings.
 Use verified TLS for a remote database. Do not set both a plaintext secret
-and its file variant. Restrict egress at the host/network too: allow necessary
-provider endpoints and approved services, not arbitrary private networks or
-cloud metadata services. The origin list is not a firewall.
+and its file variant. On a shared installation, set the same origin list for
+the API and worker and restrict network egress. Without a list, users can
+configure HTTPS connections to services reachable from the container, including
+internal services. The origin list is not a firewall.
 
 ## Strava sign-in and Endurain
 
-For [Strava OAuth](https://developers.strava.com/docs/authentication/), the
+**No Strava registration is required for user-supplied exports.** Leave the
+Strava settings unset for that workflow. Endurain needs no `.env` entry
+unless you opted into an origin list; in that case include its HTTPS origin.
+
+For optional [Strava OAuth](https://developers.strava.com/docs/authentication/), the
 operator [registers an application](https://www.strava.com/settings/api)
 once. Set **Authorization Callback Domain** to the portal's public hostname
 (for example `portal.example.com`, without `https://` or the mount path).
@@ -177,13 +182,10 @@ for uses permitted by [Strava's API agreement](https://www.strava.com/legal/api_
 AGENT_AUTOMATION_ALLOW_STRAVA_API=true
 AGENT_AUTOMATION_STRAVA_CLIENT_ID=replace-with-app-id
 AGENT_AUTOMATION_STRAVA_CLIENT_SECRET=replace-with-app-secret
-AGENT_AUTOMATION_ALLOWED_ORIGINS=https://fitness.example.com
 ```
 
-Replace the example origin with your Endurain server and keep any other
-approved origins in the comma-separated list. Strava uses a fixed origin;
-it does not need an allowlist entry. For the split stack, set `ALLOW_STRAVA_API`,
-`STRAVA_CLIENT_ID` and `ALLOWED_ORIGINS` and use the `STRAVA_CLIENT_SECRET_FILE`
+Strava uses a fixed origin; it does not need an allowlist entry.
+For the split stack, set `ALLOW_STRAVA_API` and `STRAVA_CLIENT_ID` and use the `STRAVA_CLIENT_SECRET_FILE`
 mount. Each user can then [connect their own accounts](guide.md#connect-the-accounts).
 
 ## Authentik and nginx
