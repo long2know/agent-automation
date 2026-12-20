@@ -158,6 +158,34 @@ and its file variant. Restrict egress at the host/network too: allow necessary
 provider endpoints and approved services, not arbitrary private networks or
 cloud metadata services. The origin list is not a firewall.
 
+## Strava sign-in and Endurain
+
+For [Strava OAuth](https://developers.strava.com/docs/authentication/), the
+operator [registers an application](https://www.strava.com/settings/api)
+once. Set **Authorization Callback Domain** to the portal's public hostname
+(for example `portal.example.com`, without `https://` or the mount path).
+Agent Automation builds the full callback URL using the public origin and
+`BASE_URL`, e.g. `https://portal.example.com/agent-automation/api/fitness/strava/callback`.
+Keep this route behind the same Authentik login as the portal.
+
+For the single-container Compose file, set these values in the private `.env`
+and recreate the service. Use the registered app's client ID and secret,
+**not** an athlete's password, access token or refresh token. Enable this only
+for uses permitted by [Strava's API agreement](https://www.strava.com/legal/api_policy).
+
+```dotenv
+AGENT_AUTOMATION_ALLOW_STRAVA_API=true
+AGENT_AUTOMATION_STRAVA_CLIENT_ID=replace-with-app-id
+AGENT_AUTOMATION_STRAVA_CLIENT_SECRET=replace-with-app-secret
+AGENT_AUTOMATION_ALLOWED_ORIGINS=https://fitness.example.com
+```
+
+Replace the example origin with your Endurain server and keep any other
+approved origins in the comma-separated list. Strava uses a fixed origin;
+it does not need an allowlist entry. For the split stack, set `ALLOW_STRAVA_API`,
+`STRAVA_CLIENT_ID` and `ALLOWED_ORIGINS` and use the `STRAVA_CLIENT_SECRET_FILE`
+mount. Each user can then [connect their own accounts](guide.md#connect-the-accounts).
+
 ## Authentik and nginx
 
 Configure Authentik forward auth for the public HTTPS host and mount, with
@@ -181,8 +209,8 @@ API, database or outpost listener to the Internet.
 
 For `BASE_URL=/agent-automation`, proxy `/agent-automation` and `/agent-automation/…`
 **without stripping the prefix** (no URI suffix on `proxy_pass`). Keep the
-outpost at `/outpost.goauthentik.io/`. Register the prefixed Strava callback
-`/agent-automation/api/fitness/strava/callback` if enabled. API, streams, assets,
+outpost at `/outpost.goauthentik.io/`. Forward the prefixed Strava callback
+`/agent-automation/api/fitness/strava/callback` with its query intact if enabled. API, streams, assets,
 deep links and notification links use the same prefix. The sign-out link
 is in **Settings**. If using the additional proxy secret, set the header
 from a protected proxy configuration file, not from an incoming header.

@@ -1,5 +1,6 @@
 import {
   Input,
+  Link,
   MessageBar,
   MessageBarBody,
   makeStyles,
@@ -20,6 +21,7 @@ import {
   canKeepSecrets,
   type EditorForm,
   editorSchema,
+  endurainKeySettings,
   initialValues,
   methods,
   privatePath,
@@ -79,6 +81,8 @@ function Authentication({ form, connection }: FieldProps) {
   const keep = canKeepSecrets(connection, auth);
   const fitness = kind === "strava" || kind === "endurain";
   const fixed = fitness && !!connection;
+  const keySettings =
+    kind === "endurain" && auth === "key" ? endurainKeySettings(form.watch("config.endpoint")) : undefined;
   return (
     <>
       {kind !== "copilot" && (
@@ -130,6 +134,14 @@ function Authentication({ form, connection }: FieldProps) {
           <MessageBarBody>Saving without authentication removes the stored token.</MessageBarBody>
         </MessageBar>
       )}
+      {keySettings && (
+        <div>
+          <Link href={keySettings} target="_blank" rel="noopener noreferrer">
+            Open Endurain security settings
+          </Link>{" "}
+          and create an API key with activities:read, activities:upload and activities:write.
+        </div>
+      )}
       {fields.length > 0 && (
         <>
           <div className={ui.muted}>
@@ -160,14 +172,14 @@ function Authentication({ form, connection }: FieldProps) {
   );
 }
 
-function guidance(kind: ConnectionKind, stravaEnabled: boolean) {
+function guidance(kind: ConnectionKind, stravaEnabled: boolean, signingIn: boolean) {
   switch (kind) {
     case "strava":
-      return `${
-        stravaEnabled
-          ? "OAuth provides discovery and metadata only, not original files or AI access."
-          : "Strava OAuth is disabled on this server. Use your own exports."
-      } Upload original activity files in Fitness.`;
+      if (signingIn)
+        return "Sign in on Strava and allow access to your activities. Scheduled jobs renew access automatically. Strava supplies metadata, not original files or data for AI workflows.";
+      return stravaEnabled
+        ? "Use your own exports, or select Sign in with Strava for automatic activity discovery."
+        : "Strava sign-in is disabled on this server. You can still use your own exports.";
     case "endurain":
       return "Use the Endurain account with permission to read, upload and update activities.";
     case "copilot":
@@ -191,10 +203,10 @@ interface Props {
 export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) {
   const ui = useUiStyles();
   const styles = useStyles();
-  const { stravaEnabled, copilotEnabled } = useSession();
+  const { stravaEnabled, copilotEnabled, user } = useSession();
   const form = useForm({
     resolver: zodResolver(editorSchema(connection)),
-    defaultValues: initialValues(kind, connection),
+    defaultValues: initialValues(kind, connection, stravaEnabled),
   });
   const [error, setError] = useState<unknown>();
   const request = useRef<AbortController | undefined>(undefined);
@@ -203,6 +215,7 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
   const auth = form.watch("config.auth");
   const reconnect = connection?.status === "disconnected";
   const authorize = (!connection || reconnect) && (auth === "device" || auth === "oauth");
+  const authorizeLabel = auth === "oauth" ? "Connect with Strava" : "Save and authorize";
   const unavailable = kind === "copilot" ? !copilotEnabled : auth === "oauth" && !stravaEnabled;
   const action = reconnect ? "Reconnect" : connection ? "Edit" : "Add";
 
@@ -239,7 +252,7 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
       ) : (
         <Form
           onSubmit={form.handleSubmit(save)}
-          submitLabel={authorize ? "Save and authorize" : reconnect ? "Reconnect" : "Save"}
+          submitLabel={authorize ? authorizeLabel : reconnect ? "Reconnect" : "Save"}
           onCancel={onClose}
           busy={isSubmitting}
           error={error}
@@ -257,7 +270,20 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
               }
             }}
           >
-            <div className={ui.muted}>{guidance(kind, stravaEnabled)}</div>
+            <div className={ui.muted}>{guidance(kind, stravaEnabled, auth === "oauth")}</div>
+            {kind === "strava" && !stravaEnabled && user.admin && (
+              <MessageBar>
+                <MessageBarBody>
+                  To enable sign-in,{" "}
+                  <Link href="https://www.strava.com/settings/api" target="_blank" rel="noopener noreferrer">
+                    register a Strava app
+                  </Link>{" "}
+                  with this portal’s hostname as the callback domain. Set
+                  AGENT_AUTOMATION_ALLOW_STRAVA_API=true, AGENT_AUTOMATION_STRAVA_CLIENT_ID and
+                  AGENT_AUTOMATION_STRAVA_CLIENT_SECRET in the server’s .env and recreate the container.
+                </MessageBarBody>
+              </MessageBar>
+            )}
             <FormField label="Friendly name" required error={errors.name?.message}>
               <Input
                 {...form.register("name")}

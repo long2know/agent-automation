@@ -1,6 +1,7 @@
 import { Button, Link, MessageBar, MessageBarBody, Spinner, Title2 } from "@fluentui/react-components";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { z } from "zod";
 import type { Connection, DeviceCode } from "../../../shared/index.js";
 import { api } from "../../api";
@@ -110,6 +111,7 @@ export type AuthorizationFlow = ReturnType<typeof useAuthorization>;
 export function Authorization({ connection, flow }: { connection: Connection; flow: AuthorizationFlow }) {
   const ui = useUiStyles();
   const { copilotEnabled, stravaEnabled } = useSession();
+  const [params] = useSearchParams();
   const { current } = flow;
   const github = connection.kind === "copilot";
   if (current?.phase === "starting") return <Spinner label="Starting authorization…" size="small" />;
@@ -161,14 +163,29 @@ export function Authorization({ connection, flow }: { connection: Connection; fl
   }
   return (
     <>
+      {!github && params.get("strava") === "denied" ? (
+        <MessageBar intent="warning">
+          <MessageBarBody>
+            Strava authorization was not completed. Connect again and allow access to all your activities,
+            including private activities.
+          </MessageBarBody>
+        </MessageBar>
+      ) : !github && connection.status === "connected" ? (
+        <MessageBar intent="success">
+          <MessageBarBody>Strava connected. Scheduled jobs renew access automatically.</MessageBarBody>
+        </MessageBar>
+      ) : null}
       {current?.phase === "error" && <ErrorState error={current.error} />}
       <div className={ui.row}>
-        <Button appearance="primary" onClick={() => flow.start(connection)}>
+        <Button
+          appearance={connection.status === "connected" ? "secondary" : "primary"}
+          onClick={() => flow.start(connection)}
+        >
           {github
             ? "Start device authorization"
-            : connection.status === "connected"
+            : connection.config.accountId
               ? "Reauthorize Strava"
-              : "Authorize Strava"}
+              : "Connect with Strava"}
         </Button>
       </div>
     </>

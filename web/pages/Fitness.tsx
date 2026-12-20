@@ -132,6 +132,7 @@ function Workspace({ connections }: { connections: Connection[] }) {
 }
 
 export default function Fitness() {
+  const { stravaEnabled } = useSession();
   const connections = useResource(["connections", "fitness"], async (signal) => {
     const byKind = (kind: "strava" | "endurain") =>
       allPages((params, signal) => api.connections.list({ ...params, kind }, signal), signal);
@@ -144,7 +145,7 @@ export default function Fitness() {
       description="One-way synchronization from Strava to Endurain. Deletions are never propagated."
       actions={
         <>
-          <Link to="/connections?new=strava">Add Strava</Link>
+          <Link to="/connections?new=strava">{stravaEnabled ? "Connect with Strava" : "Add Strava"}</Link>
           <Link to="/connections?new=endurain">Add Endurain</Link>
         </>
       }

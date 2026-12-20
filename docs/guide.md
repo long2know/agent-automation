@@ -70,14 +70,23 @@ not explicit sends. A second Authentik user should see a separate history.
 
 ### Connect the accounts
 
-1. In **Connections**, add a private Strava source with **User-supplied exports**
-   and a stable athlete ID. For authorized API discovery instead, [configure
-   Strava OAuth](deployment.md#environment) and authorize as the signed-in user.
-   OAuth supplies metadata, **not original recordings**.
-2. Add Endurain with your server's HTTPS origin, stable destination account ID
-   and an API key or bearer token with activity read, upload and update access.
-   The operator must allow the origin. Test both connections. Use the same
-   account identifiers across jobs; connection UUIDs are not account IDs.
+1. After [one-time server setup](deployment.md#strava-sign-in-and-endurain),
+   select **Fitness → Connect with Strava**. Confirm the connection name,
+   sign in on Strava in the same tab and allow activity access, including
+   private activities. You return to the connection with your athlete ID
+   filled in. The server exchanges the one-time code, encrypts the tokens
+   and renews access when a job needs it, even with the browser closed.
+   If Strava revokes access, choose **Reauthorize Strava** on that connection.
+   OAuth provides metadata, **not original recordings**. To work without
+   OAuth, select **User-supplied exports** and enter your stable athlete ID.
+2. Select **Add Endurain** and enter the approved HTTPS origin and a stable
+   destination account ID. **Open Endurain security settings** and create an
+   [API key](https://docs.endurain.com/integrate/api-keys/) with `activities:read`,
+   `activities:upload` and `activities:write`. Enter it once in the connection,
+   not in a job or prompt. Endurain reserves password and SSO sign-in for its
+   own apps. When the key expires, replace it on the same connection.
+   Test both connections. Reuse the same account identifiers across jobs;
+   connection UUIDs are not account IDs.
 3. If you've synchronized before, **migrate before running any imports**.
    An empty local history does not mean the destination is empty.
 

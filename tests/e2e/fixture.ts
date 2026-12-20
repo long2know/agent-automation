@@ -21,10 +21,16 @@ export async function create(page: Page, portal: string, path: string, data: obj
   return id;
 }
 
-export const test = base.extend<{ portal: string; managedAzure: boolean; managedOllama: boolean }>({
+export const test = base.extend<{
+  portal: string;
+  managedAzure: boolean;
+  managedOllama: boolean;
+  strava: boolean;
+}>({
   managedAzure: [false, { option: true }],
   managedOllama: [false, { option: true }],
-  portal: async ({ page, managedAzure, managedOllama }, use) => {
+  strava: [false, { option: true }],
+  portal: async ({ page, managedAzure, managedOllama, strava }, use) => {
     const env = {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
@@ -34,6 +40,11 @@ export const test = base.extend<{ portal: string; managedAzure: boolean; managed
       TRUSTED_PROXIES: "127.0.0.1",
       ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
       ALLOWED_ORIGINS: "https://models.example.test",
+      ...(strava && {
+        AgentAutomation__Strava__Enabled: "true",
+        AgentAutomation__Strava__ClientId: "42",
+        AgentAutomation__Strava__ClientSecret: "synthetic-strava-client",
+      }),
       ...(managedOllama && { OLLAMA_ENDPOINT: "http://ollama.example.test:11434" }),
       ...(managedAzure && {
         AZURE_RESOURCE_NAME: "fixture",

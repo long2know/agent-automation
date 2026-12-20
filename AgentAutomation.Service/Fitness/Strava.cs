@@ -12,6 +12,9 @@ internal sealed partial class Fitness
     private sealed record Grant(string AccessToken, string RefreshToken, long ExpiresAt, string? Athlete);
     private static AppError Reauthorize() => Authorization("Reauthorize your Strava connection");
     private static AppError InvalidStrava() => new(502, "strava_response", "Strava returned an invalid response");
+    private static AppError RefreshPending() => new(503, "refresh_pending", "Strava authorization is being refreshed", 5);
+    private static bool CanReadActivities(string? scope) =>
+        scope?.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries).Contains("activity:read_all") == true;
 
     private (string Id, string Secret) OAuth(Connection source)
     {
@@ -81,17 +84,27 @@ internal sealed partial class Fitness
         credentials.Remove("oauthState");
         credentials.Remove("oauthExpiresAt");
         await app.Connections.UpdateAsync(source, credentials, ct: ct);
-        if (code == null || !string.IsNullOrEmpty(error) || scope?.Split(',').Contains("activity:read_all") != true)
-            throw Reauthorize();
-        var grant = await ExchangeAsync(source, "authorization_code", "code", code, ct);
-        if (grant.Athlete == null) throw InvalidStrava();
-        if (source.Config.Text("accountId") is string athlete && athlete != grant.Athlete)
-            throw Invalid("Use a new connection to authorize a different Strava athlete");
-        await app.Connections.UpdateAsync(source, Credentials(grant), source.Config.With(new { accountId = grant.Athlete }));
-        await app.Connections.StatusAsync(source, "connected");
-        await app.Db.AuditAsync(ownerId, "strava.authorized", source.Id);
+        var browser = http.Request.GetTypedHeaders().Accept?.Any(type => type.MediaType == "text/html") == true;
+        var destination = $"{app.Config.BasePath}/connections";
+        if (browser) destination += $"?id={source.Id}";
+        try
+        {
+            if (code == null || !string.IsNullOrEmpty(error) || !CanReadActivities(scope)) throw Reauthorize();
+            var grant = await ExchangeAsync(source, "authorization_code", "code", code, ct);
+            if (grant.Athlete == null) throw InvalidStrava();
+            if (source.Config.Text("accountId") is string athlete && athlete != grant.Athlete)
+                throw Invalid("Use a new connection to authorize a different Strava athlete");
+            await app.Connections.UpdateAsync(source, Credentials(grant), source.Config.With(new { accountId = grant.Athlete }));
+            await app.Connections.StatusAsync(source, "connected");
+            await app.Db.AuditAsync(ownerId, "strava.authorized", source.Id);
+        }
+        catch (AppError failure) when (browser && failure.Code == "authorization_required")
+        {
+            // Leave the one-time code and state behind, including when the athlete declined access.
+            destination += "&strava=denied";
+        }
         http.Response.StatusCode = StatusCodes.Status303SeeOther;
-        http.Response.Headers.Location = $"{app.Config.BasePath}/connections";
+        http.Response.Headers.Location = destination;
     }
 
     private static JsonObject Credentials(Grant grant) => J.Object(new
@@ -161,28 +174,45 @@ internal sealed partial class Fitness
             StringValue(token["refresh_token"]) is not { Length: > 0 and <= 16384 } refresh ||
             token["expires_at"] is not JsonValue expiry || !expiry.TryGetValue<long>(out var expiresAt) ||
             expiresAt <= app.Now.ToUnixTimeSeconds()) throw InvalidStrava();
+        if (token.ContainsKey("scope") && !CanReadActivities(StringValue(token["scope"]))) throw Reauthorize();
         var athlete = token["athlete"] is JsonObject info ? NumericId(info["id"]) : null;
         if (token.ContainsKey("athlete") && athlete == null) throw InvalidStrava();
         return new(access, refresh, expiresAt, athlete);
     }
 
-    private async Task<string> AccessTokenAsync(Connection source, CancellationToken ct)
+    private string? CurrentToken(Connection source) =>
+        source.Credentials.Text("accessToken") is { Length: > 0 } current &&
+        source.Credentials.Long("expiresAt") > app.Now.AddMinutes(1).ToUnixTimeSeconds() ? current : null;
+
+    private async Task<string> RefreshTokenAsync(Connection source, CancellationToken ct, string? rejected = null)
     {
         OAuth(source);
         var credentials = source.Credentials.Copy();
         var refreshUntil = credentials.Long("refreshUntil");
         credentials.Remove("refreshUntil");
-        if (credentials.Text("accessToken") is { Length: > 0 } current &&
-            credentials.Long("expiresAt") > app.Now.AddMinutes(1).ToUnixTimeSeconds()) return current;
         if (credentials.Text("refreshToken") is not { Length: > 0 } refresh) throw Reauthorize();
-        if (refreshUntil > app.Now.ToUnixTimeMilliseconds())
-            throw new AppError(503, "refresh_pending", "Strava authorization is being refreshed", 5);
+        if (refreshUntil > app.Now.ToUnixTimeMilliseconds()) throw RefreshPending();
 
         // Refresh can invalidate the old grant. Only the worker that claimed this revision may rotate it.
-        await app.Connections.UpdateAsync(source, credentials.With(new
+        try
         {
-            refreshUntil = app.Now.AddSeconds(35).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
-        }), ct: ct);
+            await app.Connections.UpdateAsync(source, credentials.With(new
+            {
+                refreshUntil = app.Now.AddSeconds(35).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
+            }), ct: ct);
+        }
+        catch (AppError error) when (error.Code == "conflict")
+        {
+            var latest = await app.Connections.GetAsync(source.OwnerId, source.Id, "strava", ct);
+            if (latest.AccessRevision != source.AccessRevision || latest.OwnerId != source.OwnerId ||
+                latest.Config.Text("accountId") != source.Config.Text("accountId") || latest.Config.Str("auth") != "oauth")
+                throw;
+            source.Revision = latest.Revision;
+            source.Credentials = latest.Credentials;
+            CheckSource(latest);
+            if (CurrentToken(latest) is { } token && token != rejected) return token;
+            throw RefreshPending();
+        }
         Grant grant;
         try
         {
@@ -200,15 +230,29 @@ internal sealed partial class Fitness
 
     private async Task<JsonNode> StravaGetAsync(Connection source, string path, CancellationToken ct)
     {
-        try
+        async Task<HttpResponseMessage> FetchAsync(string token)
         {
-            CheckSource(source);
-            var token = await AccessTokenAsync(source, ct);
             if (!Regex.IsMatch(token, @"\A[!-~]+\z")) throw InvalidStrava();
             using var request = new HttpRequestMessage(HttpMethod.Get, StravaOrigin + "/api/v3" + path);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var response = await app.SendAsync(request, ct);
-            return await ReadStravaAsync(response, ct);
+            return await app.SendAsync(request, ct);
+        }
+
+        try
+        {
+            CheckSource(source);
+            var cached = CurrentToken(source);
+            if (cached != null)
+            {
+                using var response = await FetchAsync(cached);
+                if (response.StatusCode != HttpStatusCode.Unauthorized)
+                    return await ReadStravaAsync(response, ct);
+            }
+            // A cached token can expire early. Renew at most once and replay only this GET.
+            var renewed = await RefreshTokenAsync(source, ct, cached);
+            if (renewed == cached) throw Reauthorize();
+            using var fresh = await FetchAsync(renewed);
+            return await ReadStravaAsync(fresh, ct);
         }
         catch (AppError error) when (error.Code == "authorization_required")
         {
@@ -232,7 +276,7 @@ internal sealed partial class Fitness
             !app.Config.AllowStravaApi) return;
         try
         {
-            var token = await AccessTokenAsync(source, ct);
+            var token = CurrentToken(source) ?? await RefreshTokenAsync(source, ct);
             using var request = new HttpRequestMessage(HttpMethod.Post, StravaOrigin + "/oauth/deauthorize")
             {
                 Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["access_token"] = token })

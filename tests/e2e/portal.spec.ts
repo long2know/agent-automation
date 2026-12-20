@@ -163,6 +163,68 @@ test("a newer grant change cannot be overwritten by an older agent editor", asyn
   await expect(name).toHaveValue("Unsaved draft");
 });
 
+test.describe("Strava sign-in", () => {
+  test.use({ strava: true });
+
+  test("returns to the same connection after declining and then approving on Strava", async ({
+    portal,
+    page,
+  }) => {
+    let attempts = 0;
+    await page.route("https://www.strava.com/**", async (route) => {
+      const next = new URL(route.request().url());
+      expect(next.pathname).toBe("/oauth/authorize");
+      expect(next.searchParams.get("client_id")).toBe("42");
+      expect(next.searchParams.has("client_secret")).toBeFalsy();
+      const callback = new URL(`${portal}/api/fitness/strava/callback`);
+      expect(next.searchParams.get("redirect_uri")).toBe(callback.href);
+      callback.searchParams.set("state", next.searchParams.get("state") ?? "");
+      if (++attempts === 1) callback.searchParams.set("error", "access_denied");
+      else {
+        callback.searchParams.set("code", "fixture-code");
+        callback.searchParams.set("scope", "read,activity:read_all");
+      }
+      await route.fulfill({ status: 302, headers: { Location: callback.href } });
+    });
+    await page.goto(`${portal}/fitness`);
+    await page.getByRole("link", { name: "Connect with Strava" }).click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByLabel("Authentication")).toHaveValue("oauth");
+    await expect(drawer.getByLabel("Account ID")).toHaveCount(0);
+    await expect(drawer.locator('input[type="password"]')).toHaveCount(0);
+    const start = drawer.getByRole("button", { name: "Connect with Strava" });
+    await start.click();
+    await expect(drawer.getByText(/authorization was not completed/)).toBeVisible();
+    const id = new URL(page.url()).searchParams.get("id");
+    expect(id).toBeTruthy();
+    await start.click();
+    await expect(drawer.getByText(/Strava connected/)).toBeVisible();
+    await expect(drawer.getByText("12345")).toBeVisible();
+    expect(page.url()).toBe(`${portal}/connections?id=${id}`);
+    const response = await page.request.get(`${portal}/api/connections/${id}`, { headers: identity });
+    const connection = await response.json();
+    expect(connection.status).toBe("connected");
+    expect(JSON.stringify(connection)).not.toMatch(/fixture-(code|access|refresh)|synthetic-strava-client/);
+  });
+});
+
+test("exports remain available without Strava registration and Endurain defaults to API keys", async ({
+  portal,
+  page,
+}) => {
+  await page.goto(`${portal}/connections?new=strava`);
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByLabel("Authentication")).toHaveValue("export");
+  await expect(drawer.getByText(/AGENT_AUTOMATION_STRAVA_CLIENT_ID/)).toBeVisible();
+  await page.goto(`${portal}/connections?new=endurain`);
+  await expect(drawer.getByLabel("Authentication")).toHaveValue("key");
+  await drawer.getByLabel("Service URL").fill("https://models.example.test/api/v1");
+  await expect(drawer.getByRole("link", { name: "Open Endurain security settings" })).toHaveAttribute(
+    "href",
+    "https://models.example.test/settings/security?tab=sessions",
+  );
+});
+
 test("historical exports are previewed before migration and excluded from new imports", async ({
   portal,
   page,

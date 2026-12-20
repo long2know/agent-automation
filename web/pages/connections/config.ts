@@ -37,7 +37,7 @@ export const methods: Record<Auth, string> = {
   entra: "Microsoft Entra service principal",
   device: "GitHub device authorization",
   export: "User-supplied exports",
-  oauth: "Strava OAuth",
+  oauth: "Sign in with Strava",
   bearer: "Bearer token",
   none: "No authentication",
 };
@@ -47,7 +47,7 @@ export const authentication: Record<ConnectionKind, Auth[]> = {
   copilot: ["device"],
   ollama: ["none"],
   strava: ["export", "oauth"],
-  endurain: ["bearer", "key"],
+  endurain: ["key", "bearer"],
   mcp: ["none", "bearer"],
   webhook: ["none", "bearer"],
 };
@@ -75,7 +75,11 @@ export function editable({ kind, name, config, visibility, grants }: Connection)
   return { kind, name, config, visibility, grants };
 }
 
-export function initialValues(kind: ConnectionKind, connection?: Connection): ConnectionInput {
+export function initialValues(
+  kind: ConnectionKind,
+  connection?: Connection,
+  stravaEnabled = false,
+): ConnectionInput {
   if (connection) {
     const input = editable(connection);
     if (privatePath(kind) && connection.status === "disconnected") {
@@ -89,9 +93,11 @@ export function initialValues(kind: ConnectionKind, connection?: Connection): Co
     config.apiVersion = "v1";
     config.deployments = [deployment()];
   }
+  if (kind === "strava" && stravaEnabled) config.auth = "oauth";
   if (kind === "endurain") config.endpoint = "https://fitness.long2know.com";
   if (kind === "mcp") config.enabledTools = [];
-  return { kind, name: "", config, visibility: "private", grants: [] };
+  const name = kind === "strava" || kind === "endurain" ? services[kind] : "";
+  return { kind, name, config, visibility: "private", grants: [] };
 }
 
 export function secretFields(kind: ConnectionKind, auth?: Auth) {
@@ -132,6 +138,11 @@ function endpointError(
       return "Use the Azure resource origin, not a deployment URL.";
     }
   }
+}
+
+export function endurainKeySettings(endpoint?: string) {
+  if (!endpoint || endpointError("endurain", { endpoint })) return undefined;
+  return new URL("/settings/security?tab=sessions", endpoint).href;
 }
 
 export function editorSchema(previous?: Connection) {

@@ -67,6 +67,75 @@ public sealed partial class FitnessTests
     }
 
     [Fact]
+    public async Task ScheduledStravaReadRenewsAnEarlyRejectedTokenAndSharesTheRotatedGrant()
+    {
+        var exchanges = 0;
+        var reads = 0;
+        var handler = new Handler(async (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                Assert.Equal("https://www.strava.com/oauth/token", request.RequestUri?.AbsoluteUri);
+                var fields = QueryHelpers.ParseQuery(await request.Content!.ReadAsStringAsync(ct));
+                Assert.Equal("refresh_token", fields["grant_type"]);
+                Assert.Equal("original-refresh", fields["refresh_token"]);
+                Assert.False(fields.ContainsKey("password"));
+                exchanges++;
+                return Reply(new
+                {
+                    access_token = "next-access",
+                    refresh_token = "next-refresh",
+                    expires_at = DateTimeOffset.UtcNow.AddHours(6).ToUnixTimeSeconds()
+                });
+            }
+            Assert.Equal("/api/v3/athlete/activities", request.RequestUri?.AbsolutePath);
+            reads++;
+            if (request.Headers.Authorization?.Parameter == "old-access") return Reply("expired", 401);
+            Assert.Equal("Bearer next-access", request.Headers.Authorization?.ToString());
+            return Reply("[]");
+        });
+        await using var test = await TestApp.CreateAsync(OAuthSettings(), handler);
+        var input = J.Object(new { kind = "strava", name = "My Strava", config = new { auth = "oauth" } });
+        await ApiAsync(test, HttpMethod.Post, "/connections",
+            input.With(new { credentials = new { username = "example", password = "synthetic" } }), 400);
+        var saved = await ApiAsync(test, HttpMethod.Post, "/connections", input, 201);
+        var store = test.App.Connections;
+        var source = await store.GetAsync(saved.Str("ownerId"), saved.Str("id"));
+        await store.UpdateAsync(source, J.Object(new
+        {
+            accessToken = "old-access",
+            refreshToken = "original-refresh",
+            expiresAt = test.App.Now.AddHours(2).ToUnixTimeSeconds().ToString()
+        }), source.Config.With(new { accountId = LargeId }));
+        await store.StatusAsync(source, "connected");
+        var job = await ApiAsync(test, HttpMethod.Post, "/automations", J.Object(new
+        {
+            name = "Nightly discovery",
+            type = "tool",
+            trigger = new { type = "once", at = test.App.Now.AddMinutes(-1).Iso() },
+            steps = new[] { new { id = "list", kind = "tool", tool = "strava.listActivities", connectionId = source.Id } }
+        }), 201);
+
+        await test.App.Scheduler.TickAsync(default);
+        Assert.True(await test.App.Scheduler.RunNextAsync("nightly-worker", default));
+        var run = await test.App.Db.OneAsync("SELECT id,status,source FROM executions WHERE automation_id=$1", [job.Str("id")]);
+        Assert.Equal("schedule", run.Str("source"));
+        Assert.Equal("succeeded", run.Str("status"));
+        Assert.Equal(2, reads);
+        var rotated = await store.GetAsync(source.OwnerId, source.Id);
+        Assert.Equal("next-refresh", rotated.Credentials.Str("refreshToken"));
+        Assert.Equal(source.AccessRevision, rotated.AccessRevision);
+        Assert.Equal("connected", rotated.Status);
+
+        // Another caller that loaded the old revision must not exchange the invalidated refresh token.
+        await ReadAsync(test, source, "strava.listActivities", new { });
+        Assert.Equal(1, exchanges);
+        var history = await ApiAsync(test, HttpMethod.Get, $"/executions/{run.Str("id")}");
+        Assert.DoesNotContain("next-refresh", history.ToJsonString());
+        Assert.DoesNotContain("next-access", history.ToJsonString());
+    }
+
+    [Fact]
     public async Task RotatedGrantAndShortOverlappingStravaPagesPreserveExactIdsAndRejectForeignDetails()
     {
         var calls = 0;
@@ -76,9 +145,10 @@ public sealed partial class FitnessTests
         var handler = new Handler((request, _) =>
         {
             calls++;
-            if (calls == 1)
+            if (request.Method == HttpMethod.Post)
             {
                 Assert.Equal("/oauth/token", request.RequestUri?.AbsolutePath);
+                if (calls != 1) return Task.FromResult(Reply("revoked", 400));
                 return Task.FromResult(Reply(new
                 {
                     access_token = "rotated-access",
@@ -132,6 +202,8 @@ public sealed partial class FitnessTests
         Assert.Equal("strava_response", (await Assert.ThrowsAsync<AppError>(Detail)).Code);
         Assert.Equal("authorization_required", (await Assert.ThrowsAsync<AppError>(Detail)).Code);
         Assert.Equal("authorization", source.Status);
+        Assert.Equal("authorization_required", (await Assert.ThrowsAsync<AppError>(Detail)).Code);
+        Assert.Equal(7, calls);
     }
 
     [Theory]
