@@ -30,11 +30,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          AgentAutomation__Copilot__EncryptionKey=$(openssl rand -base64 32)
-          echo "::add-mask::$AgentAutomation__Copilot__EncryptionKey"
-          export AgentAutomation__Copilot__EncryptionKey
+          AgentAutomation__EncryptionKey=$(openssl rand -base64 32)
+          echo "::add-mask::$AgentAutomation__EncryptionKey"
+          export AgentAutomation__EncryptionKey
           docker run -d --rm --name candidate -p 127.0.0.1:8931:3000 \
-            -e AgentAutomation__Copilot__EncryptionKey -e BASE_URL=/agent-automation agent-automation:candidate
+            -e AgentAutomation__EncryptionKey -e BASE_URL=/agent-automation agent-automation:candidate
           trap 'docker stop candidate' EXIT
           docker exec candidate sh -ec 'test "$(id -u)" -ne 0; ! command -v node'
           timeout 60s bash -c 'until curl -fsS http://127.0.0.1:8931/ready; do sleep 1; done'

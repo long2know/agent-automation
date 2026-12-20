@@ -14,8 +14,16 @@ internal sealed class Configuration(IConfiguration source)
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
-    private string? Secret(string name, string alias)
+    private string? Secret(string name, string alias, string? legacyName = null)
     {
+        bool Configured(string key) => !string.IsNullOrWhiteSpace(source[$"AgentAutomation:{key}"]) ||
+            !string.IsNullOrWhiteSpace(source[$"AgentAutomation:{key}File"]);
+        if (legacyName != null && Configured(legacyName))
+        {
+            if (Configured(name))
+                throw new InvalidOperationException($"Use only AgentAutomation:{name}; remove the legacy AgentAutomation:{legacyName} setting");
+            name = legacyName;
+        }
         var value = Get(name, alias);
         var file = Get(name + "File", alias + "_FILE");
         if (value != null && file != null) throw new InvalidOperationException($"Set only one of {alias} or {alias}_FILE");
@@ -165,7 +173,7 @@ internal sealed class Configuration(IConfiguration source)
         if (db == null && !Path.IsPathFullyQualified(path))
             throw new InvalidOperationException("Set an absolute SQLite file path");
         if (databaseOnly) return new() { DatabaseUrl = db, SqlitePath = path };
-        var keyText = Secret("Copilot:EncryptionKey", "ENCRYPTION_KEYS");
+        var keyText = Secret("EncryptionKey", "ENCRYPTION_KEYS", legacyName: "Copilot:EncryptionKey");
         var keys = Parts(keyText).Select(value =>
         {
             Span<byte> bytes = stackalloc byte[32];
@@ -173,7 +181,7 @@ internal sealed class Configuration(IConfiguration source)
                 throw new InvalidOperationException("Each encryption key must be 32 bytes in standard base64");
             return bytes.ToArray();
         }).ToArray();
-        if (keys.Length == 0) throw new InvalidOperationException("Set a persistent AgentAutomation:Copilot:EncryptionKey");
+        if (keys.Length == 0) throw new InvalidOperationException("Set a persistent AgentAutomation__EncryptionKey");
         var required = Flag("Auth:RequireProxySecret", "REQUIRE_PROXY_SECRET");
         var secret = Secret("Auth:ProxySecret", "PROXY_SECRET");
         if ((required || secret != null) && (secret == null || !Regex.IsMatch(secret, "^[!-~]{32,512}$") || Parts(keyText).Contains(secret)))

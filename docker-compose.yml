@@ -14,13 +14,13 @@ services:
       ADMIN_GROUP: ${AGENT_AUTOMATION_ADMIN_GROUP:-agent-automation-admins}
       AgentAutomation__SqlitePath: /data/agent-automation.sqlite
       AgentAutomation__DatabaseUrl: ${AGENT_AUTOMATION_DATABASE_URL:-}
+      AgentAutomation__EncryptionKey: ${AGENT_AUTOMATION_ENCRYPTION_KEY:?Set a persistent encryption key}
       AgentAutomation__Auth__RequireProxySecret: "${AGENT_AUTOMATION_REQUIRE_PROXY_SECRET:-false}"
       AgentAutomation__Auth__ProxySecret: ${AGENT_AUTOMATION_PROXY_SECRET:-}
       AgentAutomation__Auth__LogoutUrl: ${AUTHENTIK_LOGOUT_URL:-}
       AgentAutomation__AllowedOrigins: ${AGENT_AUTOMATION_ALLOWED_ORIGINS:-}
       AgentAutomation__Copilot__ClientId: ${AGENT_AUTOMATION_COPILOT_CLIENT_ID:-}
       AgentAutomation__Copilot__ClientSecret: ${AGENT_AUTOMATION_COPILOT_CLIENT_SECRET:-}
-      AgentAutomation__Copilot__EncryptionKey: ${AGENT_AUTOMATION_ENCRYPTION_KEY:?Set a persistent encryption key}
       AgentAutomation__Azure__ApiKey: ${AGENT_AUTOMATION_AZURE_OPENAI_API_KEY:-}
       AgentAutomation__Azure__ApiMode: ${AGENT_AUTOMATION_AZURE_OPENAI_API_MODE:-auto}
       AgentAutomation__Azure__ApiVersion: ${AGENT_AUTOMATION_AZURE_OPENAI_API_VERSION:-}

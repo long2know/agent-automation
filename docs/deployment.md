@@ -117,11 +117,15 @@ only the application database password.
 
 ## Environment
 
-Compose maps the `AGENT_AUTOMATION_*` host variables in [.env.example](../.env.example)
-to ASP.NET Core settings, e.g. `AgentAutomation__Copilot__ClientId` and
-`AgentAutomation__Copilot__EncryptionKey`. The latter protects **all** saved
-connection credentials, whether or not you enable Copilot. `BASE_URL` is a
-single mount path. `AGENT_AUTOMATION_HOST_PORT` changes only the published port.
+Compose maps `AGENT_AUTOMATION_ENCRYPTION_KEY` in `.env` to
+`AgentAutomation__EncryptionKey` (see [.env.example](../.env.example)).
+It protects **all** saved connection
+credentials, whether or not you enable Copilot. For a mounted secret use
+`AgentAutomation__EncryptionKeyFile` instead. If upgrading from
+`AgentAutomation__Copilot__EncryptionKey`, rename the setting but keep the
+same value. The old name still works; do not set both.
+
+`BASE_URL` is a single mount path. `AGENT_AUTOMATION_HOST_PORT` changes only the published port.
 The table below lists the equivalent flat settings accepted for direct process
 and legacy deployments. For a file-mounted secret omit the inline setting
 and use its `_FILE` alias. Plain environment values are visible to Docker

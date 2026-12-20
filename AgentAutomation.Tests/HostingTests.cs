@@ -30,12 +30,23 @@ public sealed class HostingTests
     {
         var values = new Dictionary<string, string?>
         {
-            ["AgentAutomation:Copilot:EncryptionKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            ["AgentAutomation:EncryptionKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
             ["BASE_URL"] = "/agent-automation",
             ["AgentAutomation:Azure:Credit:MonthlyUsd"] = "150"
         };
         foreach (var (name, value) in overrides) values[name] = value;
         return new Configuration(new ConfigurationBuilder().AddInMemoryCollection(values).Build()).Load();
+    }
+
+    [Fact]
+    public void RenamingTheEncryptionKeyKeepsExistingCredentialsReadable()
+    {
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var legacy = Load(("AgentAutomation:EncryptionKey", ""), ("AgentAutomation:Copilot:EncryptionKey", key));
+        var saved = new Vault(legacy.Keys).Seal("connection:example", new JsonObject { ["token"] = "synthetic" });
+        var current = Load(("AgentAutomation:EncryptionKey", key));
+        Assert.Equal("synthetic", new Vault(current.Keys).Open("connection:example", saved).Str("token"));
+        Assert.Throws<InvalidOperationException>(() => Load(("AgentAutomation:Copilot:EncryptionKey", key)));
     }
 
     [Fact]

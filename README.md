@@ -116,7 +116,7 @@ npm run test:e2e
 
 To run outside Compose, export the [container settings](docs/deployment.md#environment)
 directly, including a writable absolute `AgentAutomation__SqlitePath` or
-`AgentAutomation__DatabaseUrl`, `AgentAutomation__Copilot__EncryptionKey`, and
+`AgentAutomation__DatabaseUrl`, `AgentAutomation__EncryptionKey`, and
 `HOST=127.0.0.1`. `dotnet run --project AgentAutomation.Service -c Release --no-build`
 starts migrations, the API and the worker. Keep Authentik in front of the app.
 
