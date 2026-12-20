@@ -121,7 +121,8 @@ internal sealed partial class Fitness
     {
         var result = J.Object(new { item.StravaId, item.Title, item.HasFile });
         if (item.CursorStart != null) result["cursorStart"] = item.CursorStart;
-        if (item.Activity != null)
+        // Untimed desktop metadata stays on the import record, not in a discovery snapshot.
+        if (item.Activity?["start"] != null)
         {
             var metadata = item.Activity.Copy();
             metadata.Remove("description");

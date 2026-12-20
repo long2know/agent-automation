@@ -23,7 +23,9 @@ Scout and Copilot Desktop were reviewed through public product documentation, no
 unpublished source. OpenClaw, n8n, the MCP SDK, Microsoft Agent Framework and OpenAI
 Agents informed the tool, scheduling and checkpoint contracts.
 
-The Windows sync scripts were unavailable. The fitness connector follows the
+The Windows `sync.js` and its tests inform the `state.json` importer and
+recovery behavior. No desktop browser session or Windows credentials are
+imported. The fitness connector follows the
 [Endurain v0.22.3 job contract](https://github.com/endurain-project/endurain/blob/v0.22.3/docs/integrate/background-operations.md)
 and the supplied specification, not a probe of the deployed service. Strava's
 [official API](https://developers.strava.com/docs/reference/) does not provide

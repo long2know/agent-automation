@@ -164,6 +164,39 @@ public sealed partial class FitnessTests
     }
 
     [Fact]
+    public void DesktopImportKeysAndDestinationIdsAreRetainedWithoutTrustingAmbiguousRoutes()
+    {
+        var job = Guid.NewGuid().ToString();
+        var activity = Guid.NewGuid().ToString();
+        var key = $"strava-101-{Guid.NewGuid()}";
+        var state = J.Object(new
+        {
+            processedStravaIds = new[] { "100" },
+            history = new[] { new { at = Start, synced = 1, skipped = 0, errors = 0 } },
+            pendingImports = new Dictionary<string, object>
+            {
+                ["101"] = new { title = "Waiting", uploadKey = key },
+                ["102"] = new { endurainId = activity, uploadKey = $"strava-102-{Guid.NewGuid()}" },
+                ["103"] = new { jobId = job, jobRoute = $"/jobs/{Guid.NewGuid()}" },
+                ["104"] = new { endurainId = Guid.NewGuid(), activityId = Guid.NewGuid() },
+                ["105"] = new { jobId = Guid.NewGuid(), uploadKey = "strava-106-foreign" },
+                ["106"] = new { endurainId = 42, jobRoute = "/activities/ingestion-jobs/7", jobId = 7 },
+                ["107"] = new { jobId = Guid.NewGuid(), uploadKey = "strava-107-old", idempotencyKey = "strava-107-new" }
+            }
+        });
+        var (records, _) = Fitness.ParseState(Encoding.UTF8.GetBytes(state.ToJsonString()));
+        Assert.Equal("migrated", records["100"].Str("status"));
+        Assert.Equal(key, records["101"].Str("idempotency_key"));
+        Assert.Equal(activity, records["102"].Str("activity_id"));
+        Assert.Equal("verify_activity", records["102"].Str("status"));
+        Assert.Null(records["103"]["job_route"]);
+        Assert.Equal("42", records["106"].Str("activity_id"));
+        Assert.Equal("/api/v1/activities/ingestion-jobs/7", records["106"].Str("job_route"));
+        foreach (var id in new[] { "101", "103", "104", "105", "106", "107" })
+            Assert.Equal("needs_reconciliation", records[id].Str("status"));
+    }
+
+    [Fact]
     public async Task MigrationPreviewsWithoutWritesAndQuarantinesCrossFileJobClaimsForThisOwner()
     {
         await using var test = await TestApp.CreateAsync();

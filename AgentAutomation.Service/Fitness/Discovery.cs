@@ -60,7 +60,7 @@ internal sealed partial class Fitness
                   WHERE owner_id=$1 AND source_id=$2 AND expires_at>now()
                 UNION ALL
                 SELECT strava_id,{metadata},1,updated_at FROM sync_records
-                  WHERE owner_id=$1 AND source_id=$2 AND activity IS NOT NULL
+                  WHERE owner_id=$1 AND source_id=$2 AND activity->>'start' IS NOT NULL
               ) AS exports
             ) AS ranked WHERE rn=1
             """;

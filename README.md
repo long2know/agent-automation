@@ -75,9 +75,9 @@ not transfer data. See [PostgreSQL options](docs/deployment.md#postgresql-option
 - Strava OAuth discovers metadata, not original files. Supply recordings
   separately. Before a first import, [migrate existing history](docs/guide.md#migrate-existing-history)
   and check compatibility with Endurain's UUID-based jobs and activity ETags.
-- The original Windows synchronization scripts and deployed Endurain instance
-  were not available for comparison. Check a sanitized copy of your `state.json`
-  in the migration preview before cutover.
+- The importer recognizes the Windows sync script's `state.json` checkpoints,
+  not its browser profile. Preview a backup before cutover. The deployed
+  Endurain instance was not used for development.
 - Self-hosting doesn't keep prompts local. Only send approved data to external
   providers. Check [current provider capabilities and terms](docs/providers.md)
   before relying on tool calls, structured output or unattended execution.

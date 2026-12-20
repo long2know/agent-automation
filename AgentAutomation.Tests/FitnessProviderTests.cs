@@ -296,6 +296,31 @@ public sealed partial class FitnessTests
     }
 
     [Fact]
+    public void DesktopResultsLinksKeepTheirQueriesAndAreNotDuplicatedOnResume()
+    {
+        const string existing = "https://results.example/race?id=42&event=5";
+        const string additional = "www.results.example/other?id=42&event=6";
+        var before = J.Object(new
+        {
+            name = "Sample 5k",
+            private_notes = "Personal note",
+            activity_type = "run",
+            description = $"Official results: [Sample 5k results]({existing})"
+        });
+        var source = Activity.With(new
+        {
+            title = "Sample 5k",
+            type = "Run",
+            description = $"Private prose {existing}. {additional} https://{additional} " +
+                "https://www.strava.com/activities/42 https://user:private@results.example/secret"
+        });
+        var saved = before.With(Fitness.MetadataPlan(before, source, new JsonObject()).Patch);
+        Assert.Equal($"{before.Str("description")}\n\nOfficial results:\n- https://{additional}", saved.Str("description"));
+        Assert.StartsWith("Personal note\n\nSource:", saved.Str("private_notes"));
+        Assert.Empty(Fitness.MetadataPlan(saved, source, new JsonObject()).Patch);
+    }
+
+    [Fact]
     public async Task EndurainRejectsMismatchedJobsAndNeverShortensAnExcessiveRetryDelay()
     {
         var job = Guid.NewGuid().ToString();

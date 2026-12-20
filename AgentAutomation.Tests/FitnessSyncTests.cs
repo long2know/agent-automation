@@ -352,6 +352,75 @@ public sealed partial class FitnessTests
     }
 
     [Fact]
+    public async Task DesktopStateResumesMetadataWithoutARecordingOrAnInventedActivityDate()
+    {
+        var job = Guid.NewGuid().ToString();
+        var id = Guid.NewGuid().ToString();
+        var uploadKey = $"strava-{LargeId}-{Guid.NewGuid()}";
+        var calls = new List<string>();
+        var remote = J.Object(new { id, name = "Imported", activity_type = "run", private_notes = "Keep me", description = "Prior" });
+        var handler = new Handler(async (request, ct) =>
+        {
+            var path = request.RequestUri?.AbsolutePath;
+            calls.Add($"{request.Method} {path}");
+            if (path == $"/api/v1/jobs/{job}") return Success(job, id);
+            Assert.Equal($"/api/v1/activities/{id}", path);
+            if (request.Method == HttpMethod.Patch)
+            {
+                Assert.Equal("\"prior\"", Assert.Single(request.Headers.IfMatch).ToString());
+                remote = remote.With(JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject());
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+            return Reply(remote, etag: "\"prior\"");
+        });
+        await using var test = await TestApp.CreateAsync(handler: handler);
+        var (source, target) = await AccountsAsync(test);
+        var state = J.Object(new
+        {
+            processedStravaIds = Array.Empty<string>(),
+            pendingImports = new Dictionary<string, object>
+            {
+                [LargeId] = new
+                {
+                    title = "Sample 5k",
+                    sport = "Run",
+                    trainer = true,
+                    description = "Private prose https://results.example/race/42?id=42&event=5",
+                    uploadKey,
+                    jobId = job,
+                    jobRoute = $"/jobs/{job}",
+                    endurainId = id
+                }
+            },
+            history = new[] { new { at = Start, synced = 0, skipped = 0, errors = 1 } },
+            lastRun = Start
+        });
+        var result = await FormAsync(test, "migrate", "state.json", state.ToJsonString(),
+            [("sourceId", source.Id), ("destinationId", target.Id), ("dryRun", "false")]);
+        Assert.Equal(1, result.Int("pending"));
+        Assert.Empty(Assert.IsType<JsonArray>(await ReadAsync(test, source, "strava.listActivities", new { })));
+        var input = new { destinationId = target.Id };
+        var preview = await ReadAsync(test, source, "fitness.previewSync", input);
+        Assert.Equal("pending_metadata", Assert.Single(preview.Arr("activities")).Str("status"));
+        Assert.Empty(calls);
+        var run = await RunAsync(test, source, "fitness.syncActivities", input);
+        Assert.Equal("succeeded", run.Str("status"));
+        Assert.Equal("completed", (await SingleRecordAsync(test)).Str("status"));
+        var stored = await test.App.Db.OneAsync("SELECT idempotency_key,activity FROM sync_records");
+        Assert.Equal(uploadKey, stored.Str("idempotency_key"));
+        Assert.Null(stored.Obj("activity")["start"]);
+        Assert.Equal("Sample 5k", remote.Str("name"));
+        Assert.Equal("treadmill_run", remote.Str("activity_type"));
+        Assert.Equal($"Keep me\n\nSource: [Strava activity {LargeId}](https://www.strava.com/activities/{LargeId})",
+            remote.Str("private_notes"));
+        Assert.Contains("https://results.example/race/42?id=42&event=5", remote.Str("description"));
+        Assert.DoesNotContain("Private prose", remote.Str("description"));
+        await RunAsync(test, source, "fitness.syncActivities", input);
+        Assert.DoesNotContain(calls, call => call.StartsWith("POST", StringComparison.Ordinal));
+        Assert.Single(calls, call => call.StartsWith("PATCH", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task MigratedJobsResumeWithoutUploadingAndConflictingActivityNeverReachesMetadata()
     {
         var job = Guid.NewGuid().ToString();

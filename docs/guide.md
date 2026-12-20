@@ -104,7 +104,15 @@ data, never browser profiles or credentials. Synthetic example:
 {
   "processedStravaIds": ["1001", "1001"],
   "pendingImports": {
-    "1002": { "jobId": "1ca0eb87-979e-4905-b31c-c142fc5908ee" },
+    "1002": {
+      "title": "Indoor training",
+      "sport": "Run",
+      "trainer": true,
+      "description": null,
+      "uploadKey": "strava-1002-550e8400-e29b-41d4-a716-446655440000",
+      "jobId": "1ca0eb87-979e-4905-b31c-c142fc5908ee",
+      "jobRoute": "/jobs/1ca0eb87-979e-4905-b31c-c142fc5908ee"
+    },
     "1003": { "title": "Outcome unknown" }
   },
   "history": [{ "stravaId": "1001", "title": "Morning walk" }],
@@ -121,6 +129,14 @@ claims are held for reconciliation, not automatically resumed. Processed
 IDs become `migrated` and are skipped by default. A current job UUID can
 resume polling; a pending activity UUID needs verification. Reconcile ambiguous
 entries. Migration doesn't upload files or verify every historical match.
+
+The Windows script's `uploadKey` is the original upload idempotency key.
+An `uploadKey` alone cannot prove acceptance; reconcile it rather than
+uploading again. The importer recognizes `jobRoute` relative to `/api/v1`
+and checks it against `jobId`. If `endurainId` is also present, the job
+must confirm that activity. A pending record's title, sport, trainer flag
+and description can finish metadata editing without a second upload.
+Records without a start time are not counted as new workouts.
 
 ### Stage, preview and schedule
 

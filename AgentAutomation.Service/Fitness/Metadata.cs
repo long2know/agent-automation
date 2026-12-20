@@ -8,7 +8,7 @@ internal sealed partial class Fitness
     private sealed record Link(Uri Url, string Raw, string Prefix);
 
     // A Markdown closing parenthesis is punctuation, but balanced parentheses can belong to a URL.
-    [GeneratedRegex("""(?<=^|[\s(<:"'])https?://(?:[^\s<>"'`()\\]|\([^\s<>"'`()\\]*\))+""",
+    [GeneratedRegex("""(?<=^|[\s(<:"'])(?:https?://|www\.)(?:[^\s<>"'`()\\]|\([^\s<>"'`()\\]*\))+""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LinkPattern();
 
@@ -23,6 +23,7 @@ internal sealed partial class Fitness
             var prefix = text[Math.Max(previousEnd, match.Index - 80)..match.Index];
             previousEnd = match.Index + match.Length;
             var raw = Markdown(match.Value).TrimEnd('.', ',', ';', '!', '*');
+            if (raw.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) raw = "https://" + raw;
             if (Uri.TryCreate(raw, UriKind.Absolute, out var url) && url.UserInfo.Length == 0)
                 yield return new(url, raw, prefix);
         }
@@ -32,7 +33,8 @@ internal sealed partial class Fitness
     {
         var address = url.Host + url.AbsolutePath;
         const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-        if (Regex.IsMatch(address, @"(?:^|[./_-])(?:race|marathon)[./_-]?results?(?:[./_-]|$)", options))
+        if (Regex.IsMatch(url.Host, @"^(?:www\.)?results\.", options) ||
+            Regex.IsMatch(address, @"(?:^|[./_-])(?:race|marathon)[./_-]?results?(?:[./_-]|$)", options))
             return true;
         var raceSite = Regex.IsMatch(url.Host, @"(?:^|[.-])(?:races?|marathon)(?:[.-]|$)", options) ||
             Regex.IsMatch(url.Host, @"(?:^|\.)(?:athlinks|runsignup)\.com$", options);

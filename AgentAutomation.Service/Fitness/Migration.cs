@@ -17,13 +17,15 @@ internal sealed partial class Fitness
 
     private static string? LegacyId(JsonNode? value) => NumericId(value) ?? Uuid(StringValue(value));
 
-    private static JsonObject? LegacyActivity(string id, JsonObject source)
+    private static JsonObject? LegacyActivity(string id, JsonObject source, bool desktopPending)
     {
-        if (source["start"] == null) return null;
+        // The desktop checkpoint has enough metadata to finish an import, but no start time.
+        if (source["start"] == null && !desktopPending) return null;
         var activity = new JsonObject { ["stravaId"] = id };
-        foreach (var field in new[] { "title", "type", "start", "trainer", "description", "distance", "duration", "elevation" })
-            if (source.ContainsKey(field)) activity[field] = source[field]?.DeepClone();
-        try { return Schema.Parse("activity", activity); }
+        foreach (var field in new[] { "title", "start", "trainer", "description", "distance", "duration", "elevation" })
+            if (source[field] is { } value) activity[field] = value.DeepClone();
+        if ((source["type"] ?? source["sport"]) is { } sport) activity["type"] = sport.DeepClone();
+        try { return Schema.Parse(activity["start"] == null ? "pendingActivity" : "activity", activity); }
         catch (AppError error) when (error.Code == "invalid")
         {
             // Older files can have incomplete metadata but still contain authoritative import evidence.
@@ -35,26 +37,54 @@ internal sealed partial class Fitness
     {
         var item = raw as JsonObject ?? new JsonObject();
         var source = item["activity"] as JsonObject ?? item;
-        var activity = LegacyActivity(id, source);
-        var label = StringValue(item["title"] ?? item["name"]);
-        var title = activity.Text("title") ?? (label is { Length: > 0 and <= 500 } ? label : $"Strava activity {id}");
-        var remoteId = LegacyId(item["activityId"] ?? item["endurainActivityId"]);
-        var jobId = LegacyId(item["jobId"] ?? item["ingestionJobId"]);
-        var current = jobId == null ? null : $"/api/v1/jobs/{jobId}";
-        var legacy = jobId == null ? null : $"/api/v1/activities/ingestion-jobs/{jobId}";
-        var route = (item["jobRoute"] ?? item["jobPath"]) is { } supplied ? StringValue(supplied) : current;
-        if (route != null)
-            route = Regex.Replace(route, @"[0-9a-fA-F-]{36}\z", match => match.Value.ToLowerInvariant());
-        if (route != current && route != legacy) route = null;
-        var key = StringValue(item["idempotencyKey"]) ?? "";
-        if (key.Length > 1 && key[0] == '"' && key[^1] == '"') key = key[1..^1];
-        var validKey = key.StartsWith($"strava-{id}-", StringComparison.Ordinal) &&
-            Regex.IsMatch(key, @"\A[a-zA-Z0-9_.-]{1,200}\z");
         var mismatch = item["stravaId"] != null && LegacyId(item["stravaId"]) != id ||
             source["stravaId"] != null && LegacyId(source["stravaId"]) != id;
+        var invalidEvidence = false;
+
+        string? Evidence(Func<JsonNode?, string?> parse, params string[] aliases)
+        {
+            string? result = null;
+            foreach (var alias in aliases)
+            {
+                if (item[alias] is not { } field) continue;
+                var value = parse(field);
+                if (value == null || result != null && result != value)
+                {
+                    invalidEvidence = true;
+                    return null;
+                }
+                result = value;
+            }
+            return result;
+        }
+
+        var remoteId = Evidence(LegacyId, "activityId", "endurainActivityId", "endurainId");
+        var jobId = Evidence(LegacyId, "jobId", "ingestionJobId");
+        var current = jobId == null ? null : $"/api/v1/jobs/{jobId}";
+        var legacy = jobId == null ? null : $"/api/v1/activities/ingestion-jobs/{jobId}";
+        string? JobRoute(JsonNode? field)
+        {
+            if (jobId == null || StringValue(field) is not string path) return null;
+            // Desktop routes are relative to /api/v1. Never follow a URL supplied in a state file.
+            if (!path.StartsWith("/api/v1/", StringComparison.Ordinal)) path = "/api/v1" + path;
+            path = Regex.Replace(path, @"[0-9a-fA-F-]{36}\z", match => match.Value.ToLowerInvariant());
+            return path == current || path == legacy ? path : null;
+        }
+        var route = item["jobRoute"] == null && item["jobPath"] == null ? current : Evidence(JobRoute, "jobRoute", "jobPath");
+        static string? Unquote(JsonNode? field)
+        {
+            var text = StringValue(field);
+            return text is { Length: > 1 } && text[0] == '"' && text[^1] == '"' ? text[1..^1] : text;
+        }
+        var key = Evidence(Unquote, "idempotencyKey", "uploadKey") ?? "";
+        var validKey = key.StartsWith($"strava-{id}-", StringComparison.Ordinal) &&
+            Regex.IsMatch(key, @"\A[a-zA-Z0-9_.-]{1,200}\z");
+        var activity = LegacyActivity(id, source, !processed && validKey && item["uploadKey"] != null);
+        var label = StringValue(item["title"] ?? item["name"]);
+        var title = activity.Text("title") ?? (label is { Length: > 0 and <= 500 } ? label : $"Strava activity {id}");
         var status = "needs_reconciliation";
         if (processed) status = "migrated";
-        else if (!mismatch && (item["idempotencyKey"] == null || StringValue(item["idempotencyKey"]) == "" || validKey))
+        else if (!mismatch && !invalidEvidence && (key.Length == 0 || validKey))
         {
             if (Uuid(jobId) != null && route == current) status = "awaiting_import";
             else if (jobId == null && Uuid(remoteId) != null) status = "verify_activity";

@@ -22,6 +22,7 @@ import { catalog } from "./catalog.js";
 
 const schemas = {
   activity: activitySchema,
+  pendingActivity: activitySchema.omit({ start: true }).partial({ type: true }),
   agent: agentSchema,
   automation: automationSchema,
   config: connectionConfig,
