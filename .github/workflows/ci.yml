@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: docker compose --env-file .env.example config --quiet
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - name: Integration and browser tests with disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export POSTGRES_PASSWORD
+          docker run --detach --rm --name test-db --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_PASSWORD --env POSTGRES_DB=automation_test postgres:18-trixie
+          trap 'docker stop test-db' EXIT
+          timeout 60s bash -c 'until docker exec test-db pg_isready -h 127.0.0.1 -U postgres -d automation_test; do sleep 1; done'
+          export TEST_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/automation_test"
+          unset POSTGRES_PASSWORD
+          npm run test:integration
+          npm run test:e2e
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_ENV_FILES: .env.example
+      PUBLIC_ORIGIN: https://automation.example.test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create disposable secrets with no provider credentials
+        run: |
+          umask 077
+          mkdir secrets
+          openssl rand -hex 32 > secrets/postgres_password
+          openssl rand -hex 32 > secrets/pg_password
+          openssl rand -base64 32 > secrets/encryption_keys
+          touch secrets/github_client_secret secrets/strava_client_secret
+          chmod 0400 secrets/*
+          chmod 0440 secrets/pg_password
+          sudo chown 999:999 secrets/postgres_password
+          sudo chown 1000:999 secrets/pg_password
+          sudo chown 1000:1000 secrets/encryption_keys secrets/github_client_secret secrets/strava_client_secret
+      - run: docker compose build migrate
+      - name: Verify API, worker and persisted settings after container recreation
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=http://127.0.0.1:3000
+          start_stack() {
+            docker compose up --wait --wait-timeout 180
+            curl -fsS --max-time 10 "$base/" -o /dev/null
+            curl -fsS --max-time 10 "$base/health" | jq -e '.status == "ok"'
+            curl -fsS --max-time 10 "$base/ready" | jq -e '.status == "ready"'
+            docker compose exec -T worker node dist/server/worker.js --health
+          }
+
+          start_stack
+          user_id=$(curl -fsS --max-time 10 -X PUT "$base/api/settings" \
+            -H 'X-Authentik-Uid: synthetic-smoke' -H "Origin: $PUBLIC_ORIGIN" \
+            -H 'X-Agent-Automation: 1' --json '{"theme":"dark","timezone":"UTC"}' |
+            jq -er 'select(.settings.theme == "dark") | .id')
+
+          # Keep only the named volume, not the containers' writable layers.
+          docker compose down
+          start_stack
+          curl -fsS --max-time 10 -H 'X-Authentik-Uid: synthetic-smoke' "$base/api/session" |
+            jq -e --arg id "$user_id" '.user.id == $id and .user.settings.theme == "dark"
+              and .user.settings.timezone == "UTC" and .copilotEnabled == false and .stravaEnabled == false'
+      - name: Show stack diagnostics
+        if: failure()
+        run: docker compose logs --no-color --tail=60
+      - name: Remove disposable stack, volume and secrets
+        if: always()
+        run: |
+          trap 'rm -f secrets/*; rmdir secrets' EXIT
+          docker compose down --volumes --remove-orphans

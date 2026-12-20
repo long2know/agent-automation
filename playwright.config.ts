@@ -1,0 +1,15 @@
+import { defineConfig } from "@playwright/test";
+
+export default defineConfig({
+  testDir: "./tests/e2e",
+  workers: 1,
+  timeout: 45000,
+  expect: { timeout: 10000 },
+  reporter: "list",
+  use: {
+    actionTimeout: 10000,
+    launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
+    screenshot: "only-on-failure",
+    reducedMotion: "reduce",
+  },
+});

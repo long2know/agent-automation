@@ -1,0 +1,246 @@
+import { create, expect, identity, test } from "./fixture.js";
+
+test("an agent streams Markdown and retrieves its saved conversation after reload", async ({
+  portal,
+  page,
+}, info) => {
+  await page.goto(`${portal}/providers`);
+  await page.getByRole("button", { name: "Add provider" }).click();
+  await page.getByRole("menuitem", { name: "Azure OpenAI" }).click();
+  await page.getByLabel("Friendly name").fill("Synthetic Azure");
+  await page.getByLabel("Service URL").fill("https://models.example.test");
+  await page.getByLabel("API key").fill("synthetic-example");
+  await page.getByLabel("Deployment name").fill("browser-model");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("dialog").getByText("Connected", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Discover models" }).click();
+  await page.getByRole("button", { name: "Set as default: browser-model on Synthetic Azure" }).click();
+  await expect(page.getByRole("dialog").getByText("My default", { exact: true })).toBeVisible();
+  await page.getByRole("dialog", { name: "Synthetic Azure" }).getByRole("button", { name: "Close" }).click();
+  const override = await create(page, portal, "connections", {
+    kind: "azure",
+    name: "Override",
+    config: { endpoint: "https://models.example.test", deployments: [{ id: "alternate" }] },
+    credentials: { apiKey: "synthetic-override" },
+  });
+  await create(page, portal, "skills", {
+    name: "Brief notes",
+    instructions: "Write short sentences.",
+    tools: ["example.echo"],
+  });
+  await page.getByRole("link", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page.getByRole("textbox", { name: /^Name/ }).fill("Reporter");
+  await page.getByLabel("System instructions").fill("Summarize the report.");
+  await page.getByRole("button", { name: /Tool permissions/ }).click();
+  await page.getByLabel("Tool and connection").selectOption("example.echo:");
+  await page.getByRole("button", { name: "Add tool" }).click();
+  await page.getByRole("button", { name: "Skills, delegates and memory" }).click();
+  await page.getByRole("checkbox", { name: /Brief notes/ }).check();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("link", { name: "Playground" }).click();
+  await page.getByRole("button", { name: "Model options: browser-model" }).click();
+  const picker = page.getByRole("dialog", { name: "Model options" });
+  await picker.getByLabel("Provider", { exact: true }).selectOption(override);
+  await picker.getByRole("combobox", { name: "Model", exact: true }).selectOption("alternate");
+  await picker.getByRole("button", { name: "Apply" }).click();
+  const prompt = page.getByRole("textbox", { name: "Prompt" });
+  await prompt.fill("Summarize the report");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page).toHaveURL(/\/chat\/[a-f0-9-]+$/);
+  const reply = page.getByRole("article", { name: "Reporter" });
+  await expect(reply.locator("strong")).toContainText("response");
+  await page.screenshot({ path: info.outputPath("conversation.png") });
+  await page.reload();
+  await expect(reply).toContainText("Browser response");
+  await expect(page.getByRole("button", { name: "Model options: alternate" })).toBeVisible();
+  await prompt.fill("What changed?");
+  await prompt.press("Enter");
+  await expect(reply).toHaveCount(2);
+  await expect(page.getByRole("article", { name: "You" }).last()).toContainText("What changed?");
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await page.getByLabel("Model usage metric").selectOption("tokens");
+  await expect(page.getByText("2 succeeded · 0 failed")).toBeVisible();
+  await page.getByRole("button", { name: "View model usage data" }).click();
+  await expect(page.getByRole("gridcell", { name: "30", exact: true })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await page.screenshot({ path: info.outputPath("dashboard-usage.png") });
+});
+
+test("a newer grant change cannot be overwritten by an older agent editor", async ({ portal, page }) => {
+  const agent = await create(page, portal, "agents", { name: "Versioned", instructions: "Initial" });
+  const url = `${portal}/agents?id=${agent}`;
+  await page.goto(url);
+  const name = page.getByRole("dialog").getByRole("textbox", { name: /^Name/ });
+  await name.fill("Unsaved draft");
+  const other = await page.context().newPage();
+  await other.setExtraHTTPHeaders(identity);
+  await other.goto(url);
+  await other.getByRole("switch", { name: "Enabled" }).uncheck();
+  await other.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(other.getByRole("dialog")).toHaveCount(0);
+  await other.close();
+  await page.getByRole("button", { name: "Refresh saved version" }).click();
+  await expect(page.getByText(/Your draft is still based on version 1/)).toBeVisible();
+  await expect(name).toHaveValue("Unsaved draft");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText(/This agent has changed/)).toBeVisible();
+  await expect(name).toHaveValue("Unsaved draft");
+});
+
+test("historical exports are previewed before migration and excluded from new imports", async ({
+  portal,
+  page,
+}, info) => {
+  await create(page, portal, "connections", {
+    kind: "strava",
+    name: "Exports",
+    config: { auth: "export", accountId: "fixture" },
+  });
+  await create(page, portal, "connections", {
+    kind: "endurain",
+    name: "Training log",
+    config: { endpoint: "https://models.example.test", accountId: "example" },
+    credentials: { token: "synthetic-key" },
+  });
+  await page.goto(`${portal}/fitness`);
+  await page.getByRole("button", { name: "Upload original" }).click();
+  await page.getByLabel("Original file").setInputFiles({
+    name: "walk.gpx",
+    mimeType: "application/gpx+xml",
+    buffer: Buffer.from(
+      '<gpx><trk><trkseg><trkpt lat="1" lon="1"><time>2026-01-01T10:00:00Z</time></trkpt></trkseg></trk></gpx>',
+    ),
+  });
+  await page.getByLabel("Strava activity ID").fill("4321");
+  await page.getByLabel("Activity title").fill("Sample walk");
+  await page.getByLabel("Activity type", { exact: false }).first().fill("Walk");
+  await page.getByLabel("Start time").fill("2026-01-01T02:00");
+  await page.getByRole("button", { name: "Stage original" }).click();
+  await page.getByRole("button", { name: "Import state.json" }).click();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "state.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ processedStravaIds: ["4321"] })),
+  });
+  await page.getByRole("button", { name: "Preview migration" }).click();
+  await expect(page.getByText(/No history saved/)).toBeVisible();
+  await page.getByRole("button", { name: "Confirm import" }).click();
+  await expect(page.getByText("History imported", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByLabel("Activity count").fill("35");
+  await page.getByLabel("Include sports").fill("Walk,Run");
+  await page.getByRole("button", { name: "Preview sync" }).click();
+  await expect(page.getByText("Skipped: 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ready: 0", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run sync" })).toBeDisabled();
+  await page.screenshot({ path: info.outputPath("fitness-preview.png") });
+  await page.getByRole("button", { name: "Schedule sync" }).click();
+  await expect(page.getByLabel("Maximum activities")).toHaveValue("35");
+  await page.getByRole("button", { name: "Activity filters, date range and archive" }).click();
+  await expect(page.getByLabel("Include sports")).toHaveValue("Walk,Run");
+  await page.getByRole("tab", { name: "Schedule", exact: true }).click();
+  await expect(page.getByLabel("Cron expression")).toHaveValue("0 23 * * *");
+});
+
+test("invoke a connector through its schema-driven form and inspect the durable tool result", async ({
+  portal,
+  page,
+}) => {
+  await page.goto(`${portal}/connectors`);
+  await page.getByRole("button", { name: "example.echo", exact: true }).click();
+  const drawer = page.getByRole("dialog");
+  await drawer.getByRole("textbox", { name: /^Text/ }).fill("Ready for a job");
+  await drawer.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(page.getByText("Execution completed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Result", exact: true })).toBeVisible();
+  await page.getByText("Tool · example.echo", { exact: true }).click();
+  const tool = page.locator("details[open]").filter({ hasText: "Tool · example.echo" });
+  await expect(tool.getByRole("heading", { name: "Output" })).toBeVisible();
+  await expect(tool.locator("pre").last()).toContainText("Ready for a job");
+});
+
+test("create a scheduled notification, inspect five runs, launch and read its result", async ({
+  portal,
+  page,
+}, info) => {
+  await page.goto(`${portal}/automations`);
+  await page.getByRole("button", { name: "New automation" }).click();
+  await page.getByRole("button", { name: "Send a notification" }).click();
+  const drawer = page.getByRole("dialog");
+  await drawer.getByRole("textbox", { name: /^Name/ }).fill("Scheduled note");
+  await drawer.getByRole("textbox", { name: /^Message/ }).fill("No model required");
+  await drawer.getByRole("tab", { name: "Schedule" }).click();
+  await drawer.getByLabel("Cron expression").fill("0 23 * * *");
+  await expect(drawer.getByText("Next five runs")).toBeVisible();
+  await expect(drawer.locator("time")).toHaveCount(5);
+  await page.screenshot({ path: info.outputPath("schedule.png") });
+  await drawer.getByRole("button", { name: "Save automation" }).click();
+  await page.getByRole("button", { name: "Actions for Scheduled note" }).click();
+  await page.getByRole("menuitem", { name: "Run now" }).click();
+  await expect(page.getByText("Execution completed", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open notifications" }).click();
+  await expect(page.getByText("No model required", { exact: true })).toBeVisible();
+});
+
+test("desktop navigation, keyboard search and persisted theme and time zone", async ({
+  portal,
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal);
+  await expect(page).toHaveTitle(/Dashboard/);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings for Example Member" })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("dashboard.png") });
+  await page.getByRole("button", { name: "Collapse navigation" }).click();
+  await expect(page.getByRole("button", { name: "Expand navigation" })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const search = page.getByLabel("Search pages and records");
+  await search.fill("settings");
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await page.getByLabel("Theme", { exact: true }).selectOption("dark");
+  await page.getByLabel("Time zone", { exact: true }).fill("UTC");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await page.reload();
+  await expect(page.getByLabel("Time zone", { exact: true })).toHaveValue("UTC");
+  await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("dark");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await page.screenshot({ path: info.outputPath("settings-dark.png") });
+});
+
+test("a mobile reviewer can inspect, approve and follow a live workflow to delivery", async ({
+  portal,
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const job = await create(page, portal, "automations", {
+    name: "Report sign-off",
+    type: "workflow",
+    steps: [
+      { kind: "transform", id: "count", value: { total: 3 } },
+      { kind: "approval", id: "review", message: "Send the {{count.total}} item report?" },
+      { kind: "notify", id: "send", message: "Approved report: {{count.total}} items" },
+    ],
+  });
+  const run = await create(page, portal, `automations/${job}/run`, {});
+  await page.goto(portal);
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("link", { name: "Execution History", exact: true }).click();
+  await page.getByRole("link", { name: "Report sign-off" }).click();
+  await expect(page).toHaveURL(`${portal}/history/${run}`);
+  await expect(page.getByText("Send the 3 item report?", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.screenshot({ path: info.outputPath("approval-mobile.png") });
+  await page.getByRole("button", { name: "Approve once" }).click();
+  await expect(page.getByText("Execution completed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Result", exact: true })).toBeVisible();
+  const main = page.getByRole("main");
+  expect(await main.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await page.screenshot({ path: info.outputPath("timeline-mobile.png") });
+  await page.getByRole("button", { name: "Open notifications" }).click();
+  await expect(page.getByText("Approved report: 3 items", { exact: true })).toBeVisible();
+});

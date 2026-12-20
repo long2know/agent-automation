@@ -1,0 +1,169 @@
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { Pool, PoolClient } from "pg";
+import type {
+  AgentStep,
+  AutomationInput,
+  Connection,
+  ConnectionConfig,
+  ConnectionKind,
+  Credentials,
+  Execution,
+  Fields,
+  Manifest,
+  ModelInfo,
+  Origin,
+  Reasoning,
+  ToolDefinition,
+  ToolGrant,
+  Usage,
+  User,
+} from "../shared/index.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    user: User;
+  }
+}
+export interface Config {
+  port: number;
+  host: string;
+  publicOrigin: string;
+  databaseUrl: string;
+  keys: Buffer[];
+  trustedProxies: string[];
+  adminGroup: string;
+  allowedOrigins: string[];
+  githubClientId?: string;
+  githubClientSecret?: string;
+  stravaClientId?: string;
+  stravaClientSecret?: string;
+  allowStravaApi: boolean;
+  workerConcurrency: number;
+  uploadBytes: number;
+  logLevel: string;
+}
+export type Db = Pool | PoolClient;
+export type Register = (api: FastifyInstance, app: App) => void;
+export interface Vault {
+  seal(context: string, value: Credentials): string;
+  open(context: string, ciphertext: string): Credentials;
+}
+export interface ResolvedConnection extends Connection {
+  credentials: Credentials;
+  revision: number;
+  accessRevision: number;
+}
+export interface Connections {
+  list(ownerId: string, kind?: ConnectionKind): Promise<Connection[]>;
+  get(ownerId: string, id: string, kind?: ConnectionKind): Promise<ResolvedConnection>;
+  // Compare-and-swap: a late refresh must not resurrect a disconnected account.
+  update(connection: ResolvedConnection, credentials: Credentials, config?: ConnectionConfig): Promise<void>;
+  status(connection: ResolvedConnection, status: Connection["status"]): Promise<void>;
+}
+export interface Run extends Execution {
+  spec: AutomationInput;
+  leaseToken: string;
+  ancestry: string[];
+}
+export interface RunContext {
+  app: App;
+  run: Run;
+  signal: AbortSignal;
+  key: string;
+  event(type: string, message: string, data?: unknown): Promise<void>;
+  load(key: string): Promise<unknown>;
+  save(key: string, value: unknown): Promise<void>;
+  approve(key: string, action: string, details: Fields): Promise<void>;
+}
+export interface Enqueue {
+  ownerId: string;
+  source: Origin;
+  automationId?: string;
+  spec?: AutomationInput;
+  conversationId?: string;
+  dryRun?: boolean;
+  ancestry?: string[];
+}
+export interface Scheduler {
+  enqueue(app: App, request: Enqueue, client?: PoolClient): Promise<Execution>;
+  tick(app: App): Promise<void>;
+  runNext(app: App, workerId: string, signal: AbortSignal): Promise<boolean>;
+  cancel(app: App, ownerId: string, executionId: string): Promise<void>;
+}
+export interface ToolCall {
+  name: string;
+  connectionId?: string;
+  input: Fields;
+  approval?: boolean;
+}
+export interface NativeConnector {
+  manifest: Manifest;
+  execute(ctx: RunContext, call: ToolCall, connection?: ResolvedConnection): Promise<unknown>;
+  test?(app: App, connection: ResolvedConnection, signal: AbortSignal): Promise<void>;
+  disconnect?(app: App, connection: ResolvedConnection): Promise<void>;
+}
+export interface Tools {
+  manifests(app: App, ownerId: string): Promise<Manifest[]>;
+  discover(app: App, ownerId: string, grants?: ToolGrant[]): Promise<ToolDefinition[]>;
+  invoke(ctx: RunContext, call: ToolCall, grants?: ToolGrant[]): Promise<unknown>;
+  test(app: App, connection: ResolvedConnection, signal: AbortSignal): Promise<void>;
+  disconnect(app: App, connection: ResolvedConnection): Promise<void>;
+}
+export interface ModelCall {
+  id: string;
+  name: string;
+  input: Fields;
+}
+export type ModelMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string; calls?: ModelCall[] }
+  | { role: "tool"; callId: string; content: string };
+export interface ModelRequest {
+  connection: ResolvedConnection;
+  model: string;
+  reasoning?: Reasoning;
+  maxTokens: number;
+  messages: ModelMessage[];
+  tools: ToolDefinition[];
+  outputSchema?: Fields;
+  signal: AbortSignal;
+  delta(text: string): Promise<void>;
+}
+export interface ModelResponse {
+  text: string;
+  calls: ModelCall[];
+  usage: Usage;
+}
+export interface Providers {
+  models(app: App, connection: ResolvedConnection, signal: AbortSignal): Promise<ModelInfo[]>;
+  generate(app: App, request: ModelRequest): Promise<ModelResponse>;
+  disconnect(app: App, connection: ResolvedConnection): Promise<void>;
+}
+export interface Delivery {
+  ownerId: string;
+  executionId?: string;
+  message: string;
+  channelId?: string;
+  channelRevision?: number;
+  dedupKey: string;
+  urgent?: boolean;
+}
+export interface Notifications {
+  send(app: App, delivery: Delivery, db?: Db): Promise<void>;
+  finished(app: App, execution: Execution, spec: AutomationInput, db?: Db): Promise<void>;
+  deliver(app: App, signal: AbortSignal): Promise<void>;
+}
+export interface App {
+  db: Pool;
+  config: Config;
+  log: FastifyBaseLogger;
+  vault: Vault;
+  connections: Connections;
+  providers: Providers;
+  tools: Tools;
+  native: NativeConnector[];
+  scheduler: Scheduler;
+  notifications: Notifications;
+  executeWorkflow(ctx: RunContext): Promise<unknown>;
+  runAgent(ctx: RunContext, step: AgentStep): Promise<unknown>;
+}

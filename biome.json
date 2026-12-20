@@ -1,0 +1,13 @@
+{
+  "files": {
+    "includes": ["server/**", "shared/**", "web/**", "tests/**", "*.ts", "*.json", "!!package-lock.json"]
+  },
+  "formatter": {
+    "indentStyle": "space",
+    "lineWidth": 110
+  },
+  "linter": {
+    "enabled": true,
+    "rules": { "preset": "recommended" }
+  }
+}

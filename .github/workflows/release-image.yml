@@ -1,0 +1,66 @@
+name: Publish image
+
+on: workflow_dispatch
+
+permissions: {}
+concurrency: publish-latest
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Linux image
+        run: |
+          docker build --platform linux/amd64 --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$(jq -er .version package.json)" \
+            --tag agent-automation:candidate .
+      - name: Check packaged API, worker and frontend
+        run: |
+          docker run --rm --network none -i agent-automation:candidate node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { randomBytes } from "node:crypto";
+          import { createApplication } from "./dist/server/app.js";
+          import { loadConfig } from "./dist/server/config.js";
+          await import("./dist/server/worker.js");
+          assert.notEqual(process.getuid(), 0);
+          const { api } = await createApplication(loadConfig({
+            DATABASE_URL: "postgresql://localhost/smoke",
+            PUBLIC_ORIGIN: "http://localhost:3000",
+            TRUSTED_PROXIES: "127.0.0.1",
+            ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
+            LOG_LEVEL: "silent",
+          }));
+          try {
+            assert.equal((await api.inject("/health")).statusCode, 200);
+            assert.match((await api.inject("/")).body, /Agent Automation/);
+          } finally {
+            await api.close();
+          }
+          JS
+      - name: Publish latest and verify the registry digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker tag agent-automation:candidate "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          digest=$(docker buildx imagetools inspect "$IMAGE:latest" | awk '/^Digest:/ {print $2}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker pull "$IMAGE@$digest"
+          test "$(docker inspect -f '{{.Id}}' "$IMAGE@$digest")" = "$(docker inspect -f '{{.Id}}' agent-automation:candidate)"
+          printf 'Published `%s:latest` from `%s`.\n\nPinned image: `%s@%s`\n' "$IMAGE" "$GITHUB_SHA" "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"

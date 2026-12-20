@@ -1,0 +1,18 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+:where(a) {
+  color: var(--colorBrandForegroundLink);
+  text-underline-offset: 0.15em;
+}
+
+:where(a:hover) {
+  color: var(--colorBrandForegroundLinkHover);
+}

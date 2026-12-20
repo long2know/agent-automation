@@ -1,0 +1,82 @@
+# Include in http {} with ngx_http_js_module loaded.
+js_import automation from /etc/nginx/njs/return-url.js;
+js_set $automation_return_url automation.encode;
+
+# Dedicated host, Authentik forward auth (single application), host-local outpost.
+server {
+    listen 443 ssl;
+    server_name automation.example.com;
+    ssl_certificate     /etc/nginx/tls/automation.crt;
+    ssl_certificate_key /etc/nginx/tls/automation.key;
+    if ($host != $server_name) { return 404; }
+
+    access_log off;
+    client_max_body_size 18m;  # 16 MiB file plus multipart fields
+    proxy_http_version 1.1;
+    proxy_buffer_size 16k;
+    proxy_buffers 8 16k;
+
+    # Send only the explicitly listed headers to either upstream. In particular,
+    # client-supplied identity, Authorization and forwarding headers cannot pass.
+    proxy_pass_request_headers off;
+
+    location = /health { return 404; }
+    location = /ready  { return 404; }
+
+    location ^~ /outpost.goauthentik.io/ {
+        proxy_pass http://127.0.0.1:9000/outpost.goauthentik.io/;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Connection "";
+        proxy_set_header Host $server_name;
+        proxy_set_header X-Original-URL https://$server_name$request_uri;
+        proxy_set_header X-Forwarded-Host $server_name;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header User-Agent $http_user_agent;
+        proxy_set_header Accept $http_accept;
+    }
+
+    location / {
+        auth_request /outpost.goauthentik.io/auth/nginx;
+        error_page 401 = @signin;
+        auth_request_set $auth_cookie $upstream_http_set_cookie;
+        auth_request_set $auth_uid $upstream_http_x_authentik_uid;
+        auth_request_set $auth_name $upstream_http_x_authentik_name;
+        auth_request_set $auth_username $upstream_http_x_authentik_username;
+        auth_request_set $auth_groups $upstream_http_x_authentik_groups;
+        add_header Set-Cookie $auth_cookie always;
+
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Connection "";
+        proxy_set_header Host $server_name;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Authentik-Uid $auth_uid;
+        proxy_set_header X-Authentik-Name $auth_name;
+        proxy_set_header X-Authentik-Username $auth_username;
+        proxy_set_header X-Authentik-Groups $auth_groups;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header X-Agent-Automation $http_x_agent_automation;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Accept $http_accept;
+        proxy_set_header Last-Event-ID $http_last_event_id;
+        proxy_set_header If-Match $http_if_match;
+        proxy_set_header If-None-Match $http_if_none_match;
+        proxy_set_header If-Modified-Since $http_if_modified_since;
+
+        # Do not delay execution events or stream deltas, or spool uploads.
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 1h;
+    }
+
+    location @signin {
+        internal;
+        add_header Set-Cookie $auth_cookie always;
+        return 302 /outpost.goauthentik.io/start?rd=$automation_return_url;
+    }
+}
