@@ -35,6 +35,45 @@ test.describe("operator-managed Azure", () => {
   });
 });
 
+test.describe("per-task Ollama", () => {
+  test.use({ managedAzure: true, managedOllama: true });
+  test("save an Ollama job override without changing the default Azure model", async ({ portal, page }) => {
+    const agent = await create(page, portal, "agents", {
+      name: "Reviewer",
+      instructions: "Use only the supplied data.",
+    });
+    const list = await page.request.get(`${portal}/api/connections?kind=ollama`, { headers: identity });
+    const {
+      items: [local],
+    } = await list.json();
+    await page.goto(`${portal}/providers?id=${local.id}`);
+    const details = page.getByRole("dialog", { name: "Ollama (managed)" });
+    await expect(details.getByText("Environment · Read-only")).toBeVisible();
+    await expect(details.getByText("qwen3.5:latest", { exact: true })).toBeVisible();
+    await expect(details.getByRole("button", { name: /edit|disconnect|delete/i })).toHaveCount(0);
+    await page.goto(`${portal}/automations`);
+    await page.getByRole("button", { name: "New automation" }).click();
+    await page.getByRole("button", { name: "Run an AI agent" }).click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("textbox", { name: /^Name/ }).fill("Local digest");
+    await drawer.getByRole("combobox", { name: /^Agent/ }).selectOption(agent);
+    await drawer.getByRole("textbox", { name: /^Prompt/ }).fill("Summarize this test report.");
+    await drawer.getByLabel("Provider", { exact: true }).selectOption(local.id);
+    await drawer.getByRole("combobox", { name: "Model", exact: true }).selectOption("qwen3.5:latest");
+    await expect(drawer.getByText(/context tokens/)).toBeVisible();
+    await drawer.getByRole("button", { name: "Save automation" }).click();
+    await expect(page.getByRole("button", { name: "Actions for Local digest" })).toBeVisible();
+    const jobs = await page.request.get(`${portal}/api/automations`, { headers: identity });
+    expect((await jobs.json()).items[0].steps[0].model).toEqual({
+      providerId: local.id,
+      model: "qwen3.5:latest",
+    });
+    const session = await (await page.request.get(`${portal}/api/session`, { headers: identity })).json();
+    expect(session.azureDefault.model).toBe("chat");
+    expect(session.user.settings.model).toBeUndefined();
+  });
+});
+
 test("an agent streams Markdown and retrieves its saved conversation after reload", async ({
   portal,
   page,

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
+    <PackageReference Include="Cronos" Version="0.13.0" />
+    <PackageReference Include="JsonSchema.Net" Version="9.7.3" />
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Microsoft.Copilot.SDK" Version="2.0.16" />
+    <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
+    <InternalsVisibleTo Include="AgentAutomation.Tests" />
+    <Content Include="../migrations/**/*.sql" Link="migrations/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../dist/contracts/*.json" Link="contracts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../dist/web/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="IncludeCopilotNotice" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(IntermediateOutputPath)copilot-cli/$(CopilotCliVersion)/$(_CopilotPlatform)/LICENSE.md"
+        RelativePath="Licenses/GitHub.Copilot.Runtime-LICENSE.md" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RequireClient" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('../dist/web/index.html') Or !Exists('../dist/contracts/schemas.json') Or !Exists('../dist/contracts/manifests.json')"
+      Text="Build the client and validation contracts with npm run build:web before building the service." />
+  </Target>
+</Project>

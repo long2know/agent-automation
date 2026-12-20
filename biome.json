@@ -1,6 +1,6 @@
 {
   "files": {
-    "includes": ["server/**", "shared/**", "web/**", "tests/**", "*.ts", "*.json", "!!package-lock.json"]
+    "includes": ["scripts/**", "shared/**", "web/**", "tests/**", "*.ts", "*.json", "!!package-lock.json"]
   },
   "formatter": {
     "indentStyle": "space",

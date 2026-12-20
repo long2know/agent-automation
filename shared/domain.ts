@@ -60,8 +60,13 @@ export const pageSchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   q: z.string().trim().max(120).default(""),
 });
-export const connectionKind = z.enum(["azure", "copilot", "mcp", "strava", "endurain", "webhook"]);
+export const providerKinds = ["azure", "copilot", "ollama"] as const;
+export type ProviderKind = (typeof providerKinds)[number];
+export const connectionKind = z.enum([...providerKinds, "mcp", "strava", "endurain", "webhook"]);
 export type ConnectionKind = z.infer<typeof connectionKind>;
+export function isProvider(kind: ConnectionKind): kind is ProviderKind {
+  return providerKinds.some((provider) => provider === kind);
+}
 export const azureApiMode = z.enum(["auto", "responses", "chat-completions", "chat-only"]);
 export type AzureApiMode = z.infer<typeof azureApiMode>;
 export const webSearch = z.enum(["off", "brave", "searxng", "azure"]);
@@ -95,6 +100,7 @@ export interface ModelInfo {
   structured: boolean;
   reasoning: Reasoning[];
   maxTokens?: number;
+  contextLength?: number;
   multiplier?: number;
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
@@ -110,6 +116,7 @@ export const connectionConfig = z.strictObject({
   deployments: z.array(azureModelSchema).max(100).optional(),
   defaultModel: name.optional(),
   memoryModel: name.optional(),
+  contextLength: z.int().positive().max(2_147_483_647).optional(),
   enabledTools: z.array(name).max(200).optional(),
   accountId: name.optional(),
 });

@@ -19,6 +19,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
       - name: Validate SQLite and PostgreSQL Compose configurations
         run: |
           AGENT_AUTOMATION_ENCRYPTION_KEY="$(openssl rand -base64 32)" docker compose --env-file .env.example config --quiet
@@ -26,7 +29,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm run build
+      - run: npm run build:web
+      - run: dotnet restore AgentAutomation.slnx --locked-mode
+      - run: dotnet build AgentAutomation.slnx -c Release --no-restore
       - run: npm test
       - run: npx playwright install --with-deps chromium
       - name: Integration and subpath browser tests with temporary SQLite files
@@ -84,6 +89,7 @@ jobs:
             test -s "$DOCKER_DATA/agent-automation/data/agent-automation.sqlite"
           }
           start_stack
+          docker compose exec -T agent-automation dotnet AgentAutomation.Service.dll --copilot-runtime-probe
           run_id=$(curl -fsS --max-time 10 "$app/api/tools/run" \
             -H 'X-Authentik-Uid: synthetic-smoke' -H 'Host: portal.example.test' -H 'Origin: https://portal.example.test' \
             -H 'X-Agent-Automation: 1' --json '{"name":"example.echo","input":{"text":"Hello"}}' |
@@ -108,7 +114,6 @@ jobs:
       COMPOSE_PROJECT_NAME: smoke-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_FILE: docker-compose.postgres.yml
       COMPOSE_ENV_FILES: .env.postgres.example
-      PUBLIC_ORIGIN: https://automation.example.test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,12 +142,12 @@ jobs:
             curl -fsS --max-time 10 "$base/" -o /dev/null
             curl -fsS --max-time 10 "$base/health" | jq -e '.status == "ok"'
             curl -fsS --max-time 10 "$base/ready" | jq -e '.status == "ready"'
-            docker compose exec -T worker node dist/server/worker.js --health
+            docker compose exec -T worker dotnet AgentAutomation.Service.dll --worker-health
           }
 
           start_stack
           user_id=$(curl -fsS --max-time 10 -X PUT "$base/api/settings" \
-            -H 'X-Authentik-Uid: synthetic-smoke' -H "Origin: $PUBLIC_ORIGIN" \
+            -H 'X-Authentik-Uid: synthetic-smoke' -H 'Host: portal.example.test' -H 'Origin: https://portal.example.test' \
             -H 'X-Agent-Automation: 1' --json '{"theme":"dark","timezone":"UTC"}' |
             jq -er 'select(.settings.theme == "dark") | .id')
 

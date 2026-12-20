@@ -158,7 +158,7 @@ function ConnectionOverlay({ kinds }: { kinds: ConnectionKind[] }) {
     if (authorize) void flow.start(connection);
   }
 
-  if (!params.has("id") && kind && kinds.includes(kind)) {
+  if (!params.has("id") && kind && kind !== "ollama" && kinds.includes(kind)) {
     return <ConnectionEditor key={kind} kind={kind} onClose={close} onSaved={saved} />;
   }
   if (!id || !connection || detail.error || !kinds.includes(connection.kind)) {
@@ -239,11 +239,13 @@ export function ConnectionPage({
             </MenuTrigger>
             <MenuPopover>
               <MenuList aria-label="Service type">
-                {kinds.map((kind) => (
-                  <MenuItem key={kind} onClick={() => setParams({ new: kind })}>
-                    {services[kind]}
-                  </MenuItem>
-                ))}
+                {kinds
+                  .filter((kind) => kind !== "ollama")
+                  .map((kind) => (
+                    <MenuItem key={kind} onClick={() => setParams({ new: kind })}>
+                      {services[kind]}
+                    </MenuItem>
+                  ))}
               </MenuList>
             </MenuPopover>
           </Menu>

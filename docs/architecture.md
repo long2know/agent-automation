@@ -1,14 +1,16 @@
 # Agent Automation
 
-One Node application runs the Fastify API (serving a Vite build) and a polling
-worker together by default. `--api-only` and the worker entry point allow separate
+One .NET 11 application runs the ASP.NET Core API (serving a Vite build) and a
+`BackgroundService` worker together by default. `--api-only` and `--worker` allow separate
 PostgreSQL services. The database is the queue and source of truth. No request, browser session,
 AI provider or in-memory timer owns a scheduled occurrence. `shared/` contains versioned
-domain shapes, Zod validators and response types. `server/core.ts` defines the composition
-boundary. Server and shared ESM imports use `.js` suffixes, including from TypeScript.
-Feature-specific adapters live below `server/` and pages below `web/`. The root package
-and lockfile are shared. Unit tests use `node:test`, integration tests use disposable
-SQLite files or PostgreSQL schemas, browser tests use Playwright. Use synthetic fixtures, never live grants.
+domain shapes, Zod validators and response types. At build time `scripts/export-contracts.ts`
+exports these as JSON schemas and a tool catalog for the native C# validators.
+`AgentAutomation.Service/Contracts.cs` defines the service boundaries, `App.cs`
+composes them, and `Program.cs` hosts Kestrel. Pages live in `web/`. The npm
+lockfile covers browser tooling and NuGet lockfiles cover the service and tests.
+Backend tests use xUnit with disposable SQLite files or PostgreSQL schemas.
+Playwright drives the ASP.NET test host. Use synthetic fixtures, never live grants.
 
 ## Reference decisions
 
@@ -16,7 +18,7 @@ The existing applications are design references rather than runtime dependencies
 Agent Buddy's `Http.cs` and nginx configuration informed the trusted identity and
 streaming boundary. Its Copilot grants and model selection, and NomNomCam's provider
 settings and refresh leases, informed the adapters. The implementation uses the
-supported Node SDK rather than inheriting a desktop login or a browser session.
+supported .NET SDK rather than inheriting a desktop login or a browser session.
 Scout and Copilot Desktop were reviewed through public product documentation, not
 unpublished source. OpenClaw, n8n, the MCP SDK, Microsoft Agent Framework and OpenAI
 Agents informed the tool, scheduling and checkpoint contracts.
@@ -37,13 +39,13 @@ leave it disabled if your intended storage, processing or transfer is not permit
   Group membership controls administration. Every user-owned query binds the internal
   user UUID, including background work. Shared and system connections need explicit grants.
   Credentials are separate encrypted records, never serialized as public connection objects.
-- Configuration comes from `server/config.ts`. Only operators authorize external HTTPS
+- Configuration comes from `AgentAutomation.Service/Configuration.cs`. Only operators authorize external HTTPS
   origins. Don't follow redirects or accept user-supplied executable commands. Use `AppError`
   for safe public errors. Use structured log fields for identifiers, never bodies or headers.
 - Migrations are checksummed and transactional. PostgreSQL uses `migrations/`,
   an advisory lock, JSONB, `timestamptz` and row locking. SQLite uses
   `migrations/sqlite/`, `BEGIN IMMEDIATE`, JSON text, ISO UTC timestamps and WAL.
-  `server/sqlite.ts` serializes access through one connection, including awaited
+  `AgentAutomation.Service/Database.cs` serializes SQLite access through one connection, including awaited
   transactions. Use the provided transaction client inside a transaction, not
   another pool checkout. Both stores use UUID keys, `owner_id`, snake_case columns,
   parameterized queries and durable uniqueness constraints.
@@ -108,6 +110,6 @@ explicit grants and admin routes.
 Fitness steps use `fitness.previewSync` and `fitness.syncActivities`, the source connection
 and `SyncInput` (including `destinationId`); output `SyncResult`. Tool invocations use
 the same execution detail screen as scheduled runs. Providers use connection kinds
-`azure` and `copilot`; OAuth tokens and device state are not client configuration.
+`azure`, `ollama` and `copilot`; OAuth tokens and device state are not client configuration.
 The `webhook` kind uses an approved endpoint and optional bearer token. No provider
 or destination is inferred from display names.

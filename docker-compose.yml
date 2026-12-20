@@ -6,44 +6,46 @@ services:
     pull_policy: ${AGENT_AUTOMATION_PULL_POLICY:-always}
     init: true
     restart: unless-stopped
-    stop_grace_period: 1m
+    stop_grace_period: 30s
     user: ${AGENT_AUTOMATION_UID:-1000}:${AGENT_AUTOMATION_GID:-1000}
     environment:
-      NODE_ENV: production
+      ASPNETCORE_ENVIRONMENT: Production
       BASE_URL: ${AGENT_AUTOMATION_BASE_URL:-/agent-automation}
-      PUBLIC_ORIGIN: ${AGENT_AUTOMATION_PUBLIC_ORIGIN:-}
-      TRUSTED_PROXIES: ${AGENT_AUTOMATION_TRUSTED_PROXIES:-${TRUSTED_PROXIES:-172.30.42.1}}
-      REQUIRE_PROXY_SECRET: "${AGENT_AUTOMATION_REQUIRE_PROXY_SECRET:-false}"
-      PROXY_SECRET: ${AGENT_AUTOMATION_PROXY_SECRET:-}
-      AUTHENTIK_LOGOUT_URL: ${AUTHENTIK_LOGOUT_URL:-}
       ADMIN_GROUP: ${AGENT_AUTOMATION_ADMIN_GROUP:-agent-automation-admins}
-      ALLOWED_ORIGINS: ${AGENT_AUTOMATION_ALLOWED_ORIGINS:-}
-      ENCRYPTION_KEYS: ${AGENT_AUTOMATION_ENCRYPTION_KEY:?Set AGENT_AUTOMATION_ENCRYPTION_KEY in .env}
-      GITHUB_CLIENT_ID: ${AGENT_AUTOMATION_COPILOT_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${AGENT_AUTOMATION_COPILOT_CLIENT_SECRET:-}
-      AZURE_CREDIT_VIEWER: ${AGENT_AUTOMATION_AZURE_CREDIT_VIEWER:-}
-      AZURE_CREDIT_MONTHLY_USD: ${AGENT_AUTOMATION_AZURE_CREDIT_MONTHLY_USD:-}
-      AZURE_CREDIT_SUBSCRIPTION_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_SUBSCRIPTION_ID:-}
-      AZURE_CREDIT_TENANT_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_TENANT_ID:-}
-      AZURE_CREDIT_CLIENT_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_ID:-}
-      AZURE_CREDIT_CLIENT_SECRET: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_SECRET:-}
-      AZURE_OPENAI_API_KEY: ${AGENT_AUTOMATION_AZURE_OPENAI_API_KEY:-}
-      AZURE_OPENAI_API_MODE: ${AGENT_AUTOMATION_AZURE_OPENAI_API_MODE:-auto}
-      AZURE_OPENAI_API_VERSION: ${AGENT_AUTOMATION_AZURE_OPENAI_API_VERSION:-}
-      AZURE_OPENAI_DEPLOYMENT: ${AGENT_AUTOMATION_AZURE_OPENAI_DEPLOYMENT:-}
-      AZURE_OPENAI_DEFAULT_MODELS: ${AGENT_AUTOMATION_AZURE_OPENAI_DEFAULT_MODELS:-}
-      AZURE_OPENAI_ENDPOINT: ${AGENT_AUTOMATION_AZURE_OPENAI_ENDPOINT:-}
-      AZURE_RESOURCE_NAME: ${AGENT_AUTOMATION_AZURE_RESOURCE_NAME:-}
-      AZURE_USERS: ${AGENT_AUTOMATION_AZURE_USERS:-}
-      SEARCH_ENABLED: "${AGENT_AUTOMATION_SEARCH_ENABLED:-true}"
-      SEARCH_ENDPOINT: ${AGENT_AUTOMATION_SEARCH_ENDPOINT:-}
-      BRAVE_API_KEY: ${AGENT_AUTOMATION_BRAVE_API_KEY:-}
-      BRAVE_MONTHLY_LIMIT: ${AGENT_AUTOMATION_BRAVE_MONTHLY_LIMIT:-1000}
-      ALLOW_STRAVA_API: "${AGENT_AUTOMATION_ALLOW_STRAVA_API:-false}"
-      STRAVA_CLIENT_ID: ${AGENT_AUTOMATION_STRAVA_CLIENT_ID:-}
-      STRAVA_CLIENT_SECRET: ${AGENT_AUTOMATION_STRAVA_CLIENT_SECRET:-}
-      SQLITE_PATH: /data/agent-automation.sqlite
-      DATABASE_URL: ${AGENT_AUTOMATION_DATABASE_URL:-}
+      AgentAutomation__SqlitePath: /data/agent-automation.sqlite
+      AgentAutomation__DatabaseUrl: ${AGENT_AUTOMATION_DATABASE_URL:-}
+      AgentAutomation__Auth__RequireProxySecret: "${AGENT_AUTOMATION_REQUIRE_PROXY_SECRET:-false}"
+      AgentAutomation__Auth__ProxySecret: ${AGENT_AUTOMATION_PROXY_SECRET:-}
+      AgentAutomation__Auth__LogoutUrl: ${AUTHENTIK_LOGOUT_URL:-}
+      AgentAutomation__AllowedOrigins: ${AGENT_AUTOMATION_ALLOWED_ORIGINS:-}
+      AgentAutomation__Copilot__ClientId: ${AGENT_AUTOMATION_COPILOT_CLIENT_ID:-}
+      AgentAutomation__Copilot__ClientSecret: ${AGENT_AUTOMATION_COPILOT_CLIENT_SECRET:-}
+      AgentAutomation__Copilot__EncryptionKey: ${AGENT_AUTOMATION_ENCRYPTION_KEY:?Set a persistent encryption key}
+      AgentAutomation__Azure__ApiKey: ${AGENT_AUTOMATION_AZURE_OPENAI_API_KEY:-}
+      AgentAutomation__Azure__ApiMode: ${AGENT_AUTOMATION_AZURE_OPENAI_API_MODE:-auto}
+      AgentAutomation__Azure__ApiVersion: ${AGENT_AUTOMATION_AZURE_OPENAI_API_VERSION:-}
+      AgentAutomation__Azure__Deployment: ${AGENT_AUTOMATION_AZURE_OPENAI_DEPLOYMENT:-}
+      AgentAutomation__Azure__DefaultModels: ${AGENT_AUTOMATION_AZURE_OPENAI_DEFAULT_MODELS:-}
+      AgentAutomation__Azure__Endpoint: ${AGENT_AUTOMATION_AZURE_OPENAI_ENDPOINT:-}
+      AgentAutomation__Azure__ResourceName: ${AGENT_AUTOMATION_AZURE_RESOURCE_NAME:-}
+      AgentAutomation__Azure__Users: ${AGENT_AUTOMATION_AZURE_USERS:-}
+      AgentAutomation__Azure__Credit__Viewer: ${AGENT_AUTOMATION_AZURE_CREDIT_VIEWER:-}
+      AgentAutomation__Azure__Credit__MonthlyUsd: ${AGENT_AUTOMATION_AZURE_CREDIT_MONTHLY_USD:-150}
+      AgentAutomation__Azure__Credit__SubscriptionId: ${AGENT_AUTOMATION_AZURE_CREDIT_SUBSCRIPTION_ID:-}
+      AgentAutomation__Azure__Credit__TenantId: ${AGENT_AUTOMATION_AZURE_CREDIT_TENANT_ID:-}
+      AgentAutomation__Azure__Credit__ClientId: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_ID:-}
+      AgentAutomation__Azure__Credit__ClientSecret: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_SECRET:-}
+      AgentAutomation__Ollama__Endpoint: ${AGENT_AUTOMATION_OLLAMA_ENDPOINT:-}
+      AgentAutomation__Ollama__Model: ${AGENT_AUTOMATION_OLLAMA_MODEL:-qwen3.5:latest}
+      AgentAutomation__Ollama__ContextLength: ${AGENT_AUTOMATION_OLLAMA_CONTEXT_LENGTH:-8192}
+      AgentAutomation__Ollama__Users: ${AGENT_AUTOMATION_OLLAMA_USERS:-}
+      AgentAutomation__Search__Enabled: "${AGENT_AUTOMATION_SEARCH_ENABLED:-true}"
+      AgentAutomation__Search__Endpoint: ${AGENT_AUTOMATION_SEARCH_ENDPOINT:-}
+      AgentAutomation__Search__BraveApiKey: ${AGENT_AUTOMATION_BRAVE_API_KEY:-}
+      AgentAutomation__Search__BraveMonthlyLimit: ${AGENT_AUTOMATION_BRAVE_MONTHLY_LIMIT:-1000}
+      AgentAutomation__Strava__Enabled: "${AGENT_AUTOMATION_ALLOW_STRAVA_API:-false}"
+      AgentAutomation__Strava__ClientId: ${AGENT_AUTOMATION_STRAVA_CLIENT_ID:-}
+      AgentAutomation__Strava__ClientSecret: ${AGENT_AUTOMATION_STRAVA_CLIENT_SECRET:-}
     ports:
       - ${AGENT_AUTOMATION_HOST_PORT:-8931}:3000
     volumes:
@@ -52,18 +54,11 @@ services:
     security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs:
-      - /home/node:rw,noexec,nosuid,nodev,size=64m,uid=${AGENT_AUTOMATION_UID:-1000},gid=${AGENT_AUTOMATION_GID:-1000},mode=0700
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,uid=${AGENT_AUTOMATION_UID:-1000},gid=${AGENT_AUTOMATION_GID:-1000},mode=0700
       - /app/.copilot-runtime:rw,noexec,nosuid,nodev,size=128m,uid=${AGENT_AUTOMATION_UID:-1000},gid=${AGENT_AUTOMATION_GID:-1000},mode=0700
     healthcheck:
-      test: ["CMD", "node", "dist/server/probe.js", "/ready"]
+      test: ["CMD", "dotnet", "AgentAutomation.Service.dll", "--health-probe"]
       interval: 10s
-      timeout: 5s
+      timeout: 4s
       start_period: 30s
       retries: 5
-
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.30.42.0/28
-          gateway: 172.30.42.1

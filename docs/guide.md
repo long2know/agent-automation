@@ -201,6 +201,10 @@ step override → agent → user → authorized system default. Only configure a
 fallback if it may receive the same data. Never put credentials in prompts,
 memory, skill instructions or tool arguments.
 
+For a slower local job, choose [Ollama](providers.md#ollama) in that step's
+**Model override** and select the installed tag. This leaves chat and the
+other jobs on their existing defaults.
+
 **Weekly report:** in **Agents**, create *Fitness Assistant* with a tool-capable
 Azure deployment and instructions “Use recorded totals only. Do not guess.”
 Grant `read` on `fitness.getTrainingSummary` for your **export** source only.

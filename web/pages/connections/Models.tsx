@@ -45,6 +45,7 @@ export function ModelCatalog({ provider, automatic }: { provider: Connection; au
   );
   const current = user.settings.model;
   const azure = provider.kind === "azure";
+  const ollama = provider.kind === "ollama";
   const columns: GridColumn<ModelInfo>[] = [
     {
       key: "model",
@@ -64,13 +65,17 @@ export function ModelCatalog({ provider, automatic }: { provider: Connection; au
             </Badge>
           </div>
           <Caption1 className={ui.muted}>
-            Max output: {metric(model.maxTokens)} tokens
+            {ollama
+              ? `Context: ${metric(model.contextLength ?? provider.config.contextLength)} tokens`
+              : `Max output: ${metric(model.maxTokens)} tokens`}
             <br />
             Reasoning: {model.reasoning.join(", ") || "No selectable effort"}
             <br />
             {azure
               ? `Cost per million: ${metric(model.inputCostPerMillion)} input · ${metric(model.outputCostPerMillion)} output`
-              : `Premium request multiplier: ${metric(model.multiplier)}`}
+              : ollama
+                ? "Operator-managed Ollama server"
+                : `Premium request multiplier: ${metric(model.multiplier)}`}
           </Caption1>
         </div>
       ),
@@ -106,7 +111,9 @@ export function ModelCatalog({ provider, automatic }: { provider: Connection; au
       description={
         azure
           ? "Discovery validates resource access and lists your configured deployment aliases and capabilities."
-          : "Capabilities vary by model, Copilot entitlement and organization policy. Check each model before assigning it to an agent."
+          : ollama
+            ? "Only the installed model configured by the operator is available. Select it on a job or agent to use Ollama without changing your default."
+            : "Capabilities vary by model, Copilot entitlement and organization policy. Check each model before assigning it to an agent."
       }
       actions={
         <Button

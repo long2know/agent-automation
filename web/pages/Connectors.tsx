@@ -107,7 +107,12 @@ function ConnectorInfo({ manifest }: { manifest: Manifest }) {
         <Caption1>
           {manifest.id} · v{manifest.version}
         </Caption1>
-        {kind.success && <Link to={`/connections?new=${kind.data}`}>Add connection</Link>}
+        {kind.success &&
+          (kind.data === "ollama" ? (
+            <Link to="/providers">View provider</Link>
+          ) : (
+            <Link to={`/connections?new=${kind.data}`}>Add connection</Link>
+          ))}
       </div>
       <span>{manifest.description}</span>
       <div className={ui.row}>

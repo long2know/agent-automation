@@ -11,6 +11,8 @@ import {
   type User,
 } from "../../../shared/index.js";
 
+export { isProvider } from "../../../shared/index.js";
+
 export const azureModes: Record<AzureApiMode, string> = {
   auto: "Automatic",
   responses: "Responses",
@@ -21,6 +23,7 @@ export const azureModes: Record<AzureApiMode, string> = {
 export const services: Record<ConnectionKind, string> = {
   azure: "Azure OpenAI",
   copilot: "GitHub Copilot",
+  ollama: "Ollama",
   strava: "Strava",
   endurain: "Endurain",
   mcp: "MCP server",
@@ -42,15 +45,12 @@ export const methods: Record<Auth, string> = {
 export const authentication: Record<ConnectionKind, Auth[]> = {
   azure: ["key", "entra"],
   copilot: ["device"],
+  ollama: ["none"],
   strava: ["export", "oauth"],
   endurain: ["bearer", "key"],
   mcp: ["none", "bearer"],
   webhook: ["none", "bearer"],
 };
-
-export function isProvider(kind: ConnectionKind) {
-  return kind === "azure" || kind === "copilot";
-}
 
 export function privatePath(kind: ConnectionKind) {
   return kind === "mcp" || kind === "webhook";

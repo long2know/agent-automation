@@ -1,10 +1,11 @@
 import { Caption1, Field, makeStyles, Select, tokens } from "@fluentui/react-components";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import type { ModelRef, Reasoning } from "../shared/index.js";
+import { type ModelRef, type ProviderKind, providerKinds, type Reasoning } from "../shared/index.js";
 import { allPages, api } from "./api";
 import { useResource, useSession } from "./hooks";
 import { AzureCreditIndicator } from "./pages/connections/AzureCredit";
+import { services } from "./pages/connections/config";
 import { ErrorState, useUiStyles } from "./surfaces";
 
 const useStyles = makeStyles({
@@ -15,7 +16,7 @@ const useStyles = makeStyles({
   },
 });
 
-async function providers(kind: "azure" | "copilot", signal: AbortSignal) {
+async function providers(kind: ProviderKind, signal: AbortSignal) {
   return allPages((params, s) => api.connections.list({ ...params, kind }, s), signal);
 }
 
@@ -46,7 +47,7 @@ export function ModelPicker({
   const [pendingProvider, setPendingProvider] = useState("");
   const providerId = value?.providerId ?? pendingProvider;
   const connections = useResource(["connections", "providers"], async (signal) => {
-    const byKind = await Promise.all([providers("azure", signal), providers("copilot", signal)]);
+    const byKind = await Promise.all(providerKinds.map((kind) => providers(kind, signal)));
     return byKind.flat();
   });
   const options = connections.data?.filter(
@@ -92,8 +93,7 @@ export function ModelPicker({
             )}
             {options?.map((c) => (
               <option key={c.id} value={c.id} disabled={unavailable(c.status)}>
-                {c.name} · {c.kind === "azure" ? "Azure OpenAI" : "GitHub Copilot"}
-                {c.managed && " · Environment"}
+                {c.name} · {c.managed ? "Environment" : services[c.kind]}
               </option>
             ))}
           </Select>
@@ -164,6 +164,12 @@ export function ModelPicker({
           )}
           <AzureCreditIndicator />
         </div>
+      )}
+      {effective?.kind === "ollama" && (
+        <Caption1 className={ui.muted}>
+          Ollama · {effective.config.contextLength?.toLocaleString()} context tokens. For slow models, adjust
+          the agent and job timeouts.
+        </Caption1>
       )}
       {connections.error && <ErrorState error={connections.error} onRetry={() => connections.refetch()} />}
       {models.error && <ErrorState error={models.error} onRetry={() => models.refetch()} />}

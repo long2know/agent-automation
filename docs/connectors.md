@@ -94,28 +94,29 @@ add the Streamable HTTP connection above. The application never starts local com
 
 ## Native connector development
 
-Use `NativeConnector` in `server/core.ts` and the `example.echo` implementation in
-`server/tools/internal.ts` as a minimal working SDK example:
+Use the `ITools` contract in `AgentAutomation.Service/Contracts.cs` and the
+`example.echo` handler in `AgentAutomation.Service/Tools/Internal.cs` as a
+minimal example:
 
-1. Define strict input/output schemas and a manifest (`shared/domain.ts`). Choose a
+1. Define strict input/output schemas and a manifest in `scripts/catalog.ts`. Choose a
    unique connector ID and qualified tool names outside the reserved `mcp.` namespace.
    Use `z.toJSONSchema(input, {io:"input"})` so defaulted inputs remain optional.
    Declare `connectionKind` when needed and the actual effect: `read`, `create`,
    `update`, `delete`, `communicate` or `admin`.
-2. Implement `execute(ctx, call, connection?)`. Resolve secondary accounts with
-   `ctx.app.connections.get(ctx.run.ownerId, id, kind)`. Parameterize and owner-scope
-   database queries. Respect `ctx.signal`; use approved endpoints and the shared
+2. Implement the operation behind `NativeAsync`. Resolve secondary accounts with
+   `app.Connections.GetAsync(ctx.OwnerId, id, kind, ctx.Ct)`. Parameterize and owner-scope
+   database queries. Respect `ctx.Ct`; use approved endpoints and the shared
    network client. Return JSON data only, never credentials or raw remote errors.
    Implement `test` and, where supported, upstream `disconnect` for account connectors.
 3. Declare `resumable: true` **only** for writes protected by persistent idempotency or
-   checkpoints. Use `ctx.run.id` and stable `ctx.key`, not an attempt number. Set
-   `supportsPreview: true` only when `ctx.run.dryRun` prevents all writes. Batch tools
+   checkpoints. Use `ctx.Id` and stable `ctx.Key`, not an attempt number. Set
+   `supportsPreview: true` only when `ctx.DryRun` prevents all writes. Batch tools
    can declare `failureCountField` naming a numeric top-level output property.
    `notifyOnCompletion` opts direct live runs into the actionable notification policy.
    For interrupted batches, throw `ToolFailure` with a safe error and a validated partial
    output so completed items remain visible without altering retry classification.
-4. Include the connector in `app.native` via the composition root. New credential
+4. Register the implementation via the service composition root. New credential
    types also need shared connection validation, storage rules and connection UI.
    No scheduler changes are necessary. Add synthetic tests for authorization, schema
-   failures, cancellation, previews and recovery. Run `node --import tsx --test
-   'server/tools/*.test.ts'` for registry tests.
+   failures, cancellation, previews and recovery. Regenerate contracts with
+   `npm run build:web`, then run `dotnet test AgentAutomation.Tests -c Release --filter FullyQualifiedName~Tools`.

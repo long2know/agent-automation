@@ -5,8 +5,9 @@ Use a dedicated Linux host with Docker Engine 28+, Compose 2.33.1+ (including
 commands from the repository root. No desktop session or Python service is
 required.
 
-The Debian/Node 24 image serves the Vite build and API, runs migrations and
-starts the scheduler and worker in the same process. By default all durable
+The .NET 11 Linux image runs `dotnet AgentAutomation.Service.dll`. ASP.NET
+Core serves the Vite build and API, runs migrations and starts the scheduler
+and worker in the same process. By default all durable
 state, including the queue, checkpoints and uploaded activity files, is in a
 single SQLite database. PostgreSQL can instead use the same container or
 separate API and worker services.
@@ -33,9 +34,11 @@ AGENT_AUTOMATION_ENCRYPTION_KEY=replace-with-generated-key
 The default [Compose file](../docker-compose.yml) mounts the app at
 `https://your-domain/agent-automation/`. It maps the service-specific
 `AGENT_AUTOMATION_BASE_URL` to `BASE_URL` inside the container, so unrelated
-`BASE_URL` or `PUBLIC_ORIGIN` values in a shared `.env` cannot override it.
+settings in a shared `.env` cannot override it.
 Use `/` to keep an existing root deployment, or `/apps/jobs` for a nested
-route. Recreate the container after changing the path; no image rebuild is needed.
+route. For absolute background notification links, use a full URL instead,
+e.g. `AGENT_AUTOMATION_BASE_URL=https://portal.example.com/agent-automation`.
+Recreate the container after changing the path; no image rebuild is needed.
 
 The service pulls `ghcr.io/long2know/agent-automation:latest` on start.
 To pin a release set `AGENT_AUTOMATION_PRODUCTION_IMAGE` to the digest
@@ -44,10 +47,9 @@ and set the image to `agent-automation:local` and `AGENT_AUTOMATION_PULL_POLICY=
 
 Configure [the proxy](#authentik-and-nginx) before starting. The mapping
 `${AGENT_AUTOMATION_HOST_PORT:-8931}:3000` publishes on **all host interfaces**.
-Restrict access to the proxy with Docker-aware firewall rules. The default
-peer is the host on the example bridge. If incorporating just the service
-in an existing Compose network, set `AGENT_AUTOMATION_TRUSTED_PROXIES` to
-the immediate proxy's actual IP, not a forwarded address or the whole LAN.
+Restrict access to the proxy with Docker-aware firewall rules. No IP setting
+is needed for a host proxy on a standard private Docker bridge. Use the
+[shared-secret option](#authentik-and-nginx) for a separate proxy container.
 
 ```sh
 chmod 600 .env
@@ -107,33 +109,32 @@ all split-stack commands below. Only the API publishes a port (loopback
 Compose file secrets are **read-only bind mounts**, not an encrypted vault.
 Keep `secrets/` private (0700) on encrypted storage. The permissions above
 assume rootful Linux Docker without UID remapping: Debian `postgres` is
-999:999 and `node` is 1000:1000. Adjust mapped IDs for rootless/user namespaces.
+999:999 and the service user is 1000:1000. Adjust mapped IDs for rootless/user namespaces.
 Reapply ownership and mode after replacing files. In `.env`, `*_FILE` values
 are **host paths**; Compose sets the corresponding container paths in
-`/run/secrets`. The cluster password never goes to Node; the migrator gets
+`/run/secrets`. The cluster password never goes to the app; the migrator gets
 only the application database password.
 
 ## Environment
 
-The table names the variables **inside the container**. The default Compose
-file maps `AGENT_AUTOMATION_*` host variables from `.env` to these names.
-In particular `AGENT_AUTOMATION_ENCRYPTION_KEY` maps to `ENCRYPTION_KEYS`,
-`AGENT_AUTOMATION_COPILOT_CLIENT_ID` to `GITHUB_CLIENT_ID`, and
-`AGENT_AUTOMATION_HOST_PORT` changes only the published port. For secrets
-use file mounts where practical: replace a value with its `_FILE` setting
-pointing at the mounted file. Plain environment values are visible to
-Docker administrators. See [AI providers](providers.md) for managed Azure,
+Compose maps the `AGENT_AUTOMATION_*` host variables in [.env.example](../.env.example)
+to ASP.NET Core settings, e.g. `AgentAutomation__Copilot__ClientId` and
+`AgentAutomation__Copilot__EncryptionKey`. The latter protects **all** saved
+connection credentials, whether or not you enable Copilot. `BASE_URL` is a
+single mount path. `AGENT_AUTOMATION_HOST_PORT` changes only the published port.
+The table below lists the equivalent flat settings accepted for direct process
+and legacy deployments. For a file-mounted secret omit the inline setting
+and use its `_FILE` alias. Plain environment values are visible to Docker
+administrators. See [AI providers](providers.md) for managed Azure, Ollama,
 credit reporting and search.
 
 | Setting | Purpose |
 | --- | --- |
-| `BASE_URL` | Mount path. Default Compose: `/agent-automation`. Direct Node and the legacy split stack default to `/`. A full HTTPS URL can specify both origin and mount. |
-| `PUBLIC_ORIGIN` | Optional. `AGENT_AUTOMATION_PUBLIC_ORIGIN=https://portal.example.com` pins the public origin, without a path. Otherwise API writes and callbacks use HTTPS and the trusted proxy's `Host` (HTTP permitted only for loopback). Background notification links are origin-relative unless an origin is configured. |
+| `BASE_URL` | Default Compose: `/agent-automation`. Direct .NET and the legacy split stack default to `/`. A path uses the trusted proxy's `Host` over HTTPS (HTTP only on loopback) and origin-relative notification links. A full HTTPS URL specifies both origin and mount. |
 | `SQLITE_PATH`, `DATABASE_URL` | Absolute SQLite file path, default `/data/agent-automation.sqlite`. PostgreSQL URL or complete `PG*` settings take precedence. Partial PostgreSQL settings are an error. |
-| `TRUSTED_PROXIES` | Comma-separated immediate peer IPs or narrowly scoped CIDRs. The example trusts only the host via the configured bridge gateway. |
-| `REQUIRE_PROXY_SECRET`, `PROXY_SECRET` | Optional additional `X-Agent-Automation-Proxy-Secret` check. Use `true` to require it and generate a separate secret with `openssl rand -hex 32`. Never reuse the encryption key. A supplied header is always checked. |
+| `REQUIRE_PROXY_SECRET`, `PROXY_SECRET` | Use `true` to require `X-Agent-Automation-Proxy-Secret` and generate a separate secret with `openssl rand -hex 32`. Do not reuse the encryption key. A supplied header is always checked. |
 | `AUTHENTIK_LOGOUT_URL` | Same-origin or HTTPS sign-out URL. Defaults to `/outpost.goauthentik.io/sign_out` on the public origin. |
-| `ADMIN_GROUP` | Exact Authentik group name, default `agent-automation-admins`. Assign administrators in Authentik before first sign-in. |
+| `ADMIN_GROUP` | Optional. Set `AGENT_AUTOMATION_ADMIN_GROUP` in `.env` only to change the default Authentik group `agent-automation-admins`. Exact group membership grants administration and, by default, access to managed Azure and Ollama. It is not a login requirement. |
 | `ALLOWED_ORIGINS` | Comma-separated exact **outbound** HTTPS origins, e.g. `https://resource.openai.azure.com,https://fitness.example.com`. No paths or wildcards. Empty denies configurable destinations. Not a CORS setting. |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` | Keep `db:5432` for the bundled service. On a new volume, `deploy/init-db.sql` creates a non-superuser login owning the application database. Choose the login and database names before first start. |
 | `PGPASSWORD_FILE`, `POSTGRES_PASSWORD_FILE` | Separate application and bootstrap `postgres` passwords. Never use the cluster administrator as `PGUSER`. |
@@ -144,7 +145,7 @@ credit reporting and search.
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET_FILE` | For Copilot, use a GitHub App with device flow and expiring user access tokens. The app secret enables remote token revocation; without it revoke at GitHub as well as disconnecting locally. |
 | `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET_FILE`, `ALLOW_STRAVA_API` | Default `false`: use user exports. Enable only for authorized API use with both values configured. Register the public callback domain for `/api/fitness/strava/callback`. |
 
-Outside this Compose stack the Node processes also accept `DATABASE_URL`
+Outside this Compose stack the .NET processes also accept `DATABASE_URL`
 (prefer `DATABASE_URL_FILE` for a secret mount) instead of the `PG*` settings.
 Use verified TLS for a remote database. Do not set both a plaintext secret
 and its file variant. Restrict egress at the host/network too: allow necessary
@@ -186,19 +187,24 @@ username and `|`-separated groups. The API provisions accounts by UID.
 Validate the public host at the proxy and set the upstream `Host` to that
 authority, including any nonstandard HTTPS port. The app does not select
 the public host from `Origin`, `Forwarded` or `X-Forwarded-Host`. If the
-proxy must send an internal host, pin `AGENT_AUTOMATION_PUBLIC_ORIGIN`.
+proxy must send an internal host, set `AGENT_AUTOMATION_BASE_URL` to the full public URL.
 Keep the browser's real `Origin`, `X-Agent-Automation: 1` and any `If-Match`
 version precondition for definition edits; never inject them at the proxy.
 Disable buffering, caching and compression on SSE streams at every hop.
 Avoid logging query strings, headers, bodies or cookies.
 
-**The host is part of the trust boundary.** Docker normally presents host
-traffic as `172.30.42.1` on the example bridge. If the subnet overlaps
-another network, change the subnet, gateway and `TRUSTED_PROXIES` together.
-Verify the actual socket peer on your platform; never trust an entire bridge
-or a forwarded IP header. Any local process able to use the trusted loopback
-port could assert identity without the additional secret. On a shared host remove `ports`, connect nginx to
-a dedicated private network and trust only its fixed address.
+**The host is part of the trust boundary.** By default only loopback and
+the single private IPv4 gateway detected inside Docker are trusted. A whole
+subnet is never automatically trusted. A process with access to the trusted
+host can assert identities, so always require the secret on shared hosts or
+networks where Docker rewrites the source address.
+
+For a separate proxy, set `AGENT_AUTOMATION_REQUIRE_PROXY_SECRET=true` and
+`AGENT_AUTOMATION_PROXY_SECRET` to a fresh random value. Configure the proxy
+to overwrite `X-Agent-Automation-Proxy-Secret` on every request using a
+protected file. This authenticates the proxy without needing a fixed IP.
+Never send the secret to the browser. If a legacy installation additionally
+pins peer IPs with `TRUSTED_PROXIES`, both checks must pass.
 
 ### Start and verify the split PostgreSQL stack
 
@@ -210,11 +216,11 @@ docker compose ps -a
 docker compose logs --tail=50 migrate api worker
 curl -fsS http://127.0.0.1:3000/health
 curl -fsS http://127.0.0.1:3000/ready
-docker compose exec -T worker node dist/server/worker.js --health
+docker compose exec -T worker dotnet AgentAutomation.Service.dll --worker-health
 ```
 
 Use the configured port if different. `migrate` builds the shared local image
-and runs `npm run migrate` from `/app` against `migrations/` after PostgreSQL
+and runs `dotnet AgentAutomation.Service.dll --migrate` against `migrations/` after PostgreSQL
 is healthy. **Exited (0)** is expected. SQL versions are checksummed and
 applied transactionally under an advisory lock. On failure inspect migration
 logs, correct the cause and rerun `docker compose up -d`; do not edit an
@@ -230,7 +236,7 @@ peer, write origin or disabled account. Verify live execution events arrive
 incrementally.
 
 Compose bounds CPU, memory, processes, scratch space and local log retention.
-The Node filesystems are read-only apart from private, bounded in-memory
+The service filesystems are read-only apart from private, bounded in-memory
 working directories. Size memory for concurrent uploads/model calls; tune
 worker concurrency before raising limits. Adjust platform retention for
 executions, conversations and artifacts. `docker compose stop api worker`
@@ -336,9 +342,18 @@ copies against live services.
 
 ## Rotate secrets and upgrade
 
+**Upgrading from the Node.js image:** back up first, then replace the Compose
+service definition as well as the image. Keep the existing database, mount
+and encryption key. The .NET service reads the old records in place and
+applies the new migration on startup. Use the `dotnet` health probe from
+the new Compose file. Keep one `BASE_URL`; for a previously pinned public
+origin use the full HTTPS URL including the mount. If you pinned a proxy
+address, keep that restriction explicitly with `AgentAutomation__Auth__TrustedProxies`
+in a Compose override. The default Compose no longer sets a fixed subnet.
+
 **Single container:** back up and stop the app. Set `AGENT_AUTOMATION_ENCRYPTION_KEY`
 to a new key followed by the old key(s), comma-separated. Run
-`docker compose run --rm --no-deps agent-automation npm run rotate-keys`.
+`docker compose run --rm --no-deps agent-automation --rotate-keys`.
 Only after it succeeds, remove old keys from the active setting (keep them for
 old backups) and run `docker compose up -d --force-recreate`. For upgrades,
 back up, pin the previous image, review migrations, then `docker compose pull`
@@ -352,7 +367,7 @@ the backup, image and keys together.
   comma-separated. Run the rotation command against the running database:
 
   ```sh
-  docker compose run --rm --no-deps api npm run rotate-keys
+  docker compose run --rm --no-deps api --rotate-keys
   ```
 
   This re-encrypts credentials transactionally. On failure keep all keys and
@@ -392,7 +407,8 @@ Actions access** if this repository lacks write access.
 ## CI
 
 [CI](../.github/workflows/ci.yml) validates Compose, installs the lockfile with
-Node 24, runs lint, type checks, both builds and unit tests, then runs integration
+Node 24 for the web build and .NET 11 for the service, runs lint, type checks,
+both builds and unit tests, then runs integration
 and Playwright tests with disposable SQLite files (subpath browser) and
 PostgreSQL 18 `TEST_DATABASE_URL` (root browser). Use
 only an isolated test database and synthetic fixtures; never point tests at a

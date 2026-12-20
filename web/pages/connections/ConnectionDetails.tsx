@@ -94,8 +94,14 @@ function Summary({ connection }: { connection: Connection }) {
         )}
         {config.defaultModel && (
           <>
-            <dt>Default model</dt>
+            <dt>{kind === "ollama" ? "Local model" : "Default model"}</dt>
             <dd>{config.defaultModel}</dd>
+          </>
+        )}
+        {kind === "ollama" && config.contextLength && (
+          <>
+            <dt>Context length</dt>
+            <dd>{config.contextLength.toLocaleString()} tokens</dd>
           </>
         )}
         {config.memoryModel && (

@@ -18,7 +18,7 @@ x-image: &image
   init: true
   read_only: true
   tmpfs:
-    - /home/node:rw,noexec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0700
     - /app/.copilot-runtime:rw,noexec,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0700
 
 x-database: &database
@@ -43,14 +43,13 @@ x-runtime: &runtime
     database:
   environment:
     <<: *database
+    ASPNETCORE_ENVIRONMENT: Production
     ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
     BASE_URL: ${AGENT_AUTOMATION_BASE_URL:-${BASE_URL:-/}}
-    PUBLIC_ORIGIN: ${AGENT_AUTOMATION_PUBLIC_ORIGIN:-${PUBLIC_ORIGIN:-}}
-    TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set TRUSTED_PROXIES in .env}
     REQUIRE_PROXY_SECRET: "${AGENT_AUTOMATION_REQUIRE_PROXY_SECRET:-false}"
     PROXY_SECRET: ${AGENT_AUTOMATION_PROXY_SECRET:-}
     AUTHENTIK_LOGOUT_URL: ${AUTHENTIK_LOGOUT_URL:-}
-    ADMIN_GROUP: ${ADMIN_GROUP:-agent-automation-admins}
+    ADMIN_GROUP: ${AGENT_AUTOMATION_ADMIN_GROUP:-${ADMIN_GROUP:-agent-automation-admins}}
     ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
     HOST: ${HOST:-0.0.0.0}
     PORT: ${PORT:-3000}
@@ -60,7 +59,7 @@ x-runtime: &runtime
     GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
     GITHUB_CLIENT_SECRET_FILE: /run/secrets/github_client_secret
     AZURE_CREDIT_VIEWER: ${AGENT_AUTOMATION_AZURE_CREDIT_VIEWER:-}
-    AZURE_CREDIT_MONTHLY_USD: ${AGENT_AUTOMATION_AZURE_CREDIT_MONTHLY_USD:-}
+    AZURE_CREDIT_MONTHLY_USD: ${AGENT_AUTOMATION_AZURE_CREDIT_MONTHLY_USD:-150}
     AZURE_CREDIT_SUBSCRIPTION_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_SUBSCRIPTION_ID:-}
     AZURE_CREDIT_TENANT_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_TENANT_ID:-}
     AZURE_CREDIT_CLIENT_ID: ${AGENT_AUTOMATION_AZURE_CREDIT_CLIENT_ID:-}
@@ -73,6 +72,10 @@ x-runtime: &runtime
     AZURE_OPENAI_ENDPOINT: ${AGENT_AUTOMATION_AZURE_OPENAI_ENDPOINT:-}
     AZURE_RESOURCE_NAME: ${AGENT_AUTOMATION_AZURE_RESOURCE_NAME:-}
     AZURE_USERS: ${AGENT_AUTOMATION_AZURE_USERS:-}
+    OLLAMA_ENDPOINT: ${AGENT_AUTOMATION_OLLAMA_ENDPOINT:-}
+    OLLAMA_MODEL: ${AGENT_AUTOMATION_OLLAMA_MODEL:-qwen3.5:latest}
+    OLLAMA_CONTEXT_LENGTH: ${AGENT_AUTOMATION_OLLAMA_CONTEXT_LENGTH:-8192}
+    OLLAMA_USERS: ${AGENT_AUTOMATION_OLLAMA_USERS:-}
     SEARCH_ENABLED: "${AGENT_AUTOMATION_SEARCH_ENABLED:-true}"
     SEARCH_ENDPOINT: ${AGENT_AUTOMATION_SEARCH_ENDPOINT:-}
     BRAVE_API_KEY: ${AGENT_AUTOMATION_BRAVE_API_KEY:-}
@@ -112,7 +115,7 @@ services:
   migrate:
     <<: *image
     build: .
-    command: ["npm", "run", "migrate"]
+    command: ["--migrate"]
     restart: "no"
     networks: [database]
     depends_on:
@@ -125,28 +128,24 @@ services:
 
   api:
     <<: *runtime
-    command: ["node", "dist/server/index.js", "--api-only"]
+    command: ["--api-only"]
     ports:
       - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
     healthcheck:
       <<: *health
-      test: ["CMD", "node", "dist/server/probe.js", "/ready"]
+      test: ["CMD", "dotnet", "AgentAutomation.Service.dll", "--health-probe"]
 
   worker:
     <<: *runtime
-    command: ["node", "dist/server/worker.js"]
+    command: ["--worker"]
     cpus: 2.0
     mem_limit: 2g
     healthcheck:
       <<: *health
-      test: ["CMD", "node", "dist/server/worker.js", "--health"]
+      test: ["CMD", "dotnet", "AgentAutomation.Service.dll", "--worker-health"]
 
 networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.30.42.0/28
-          gateway: 172.30.42.1
+  default: {}
   database:
     internal: true
 

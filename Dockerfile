@@ -1,24 +1,42 @@
-FROM node:24-trixie-slim AS base
-WORKDIR /app
+FROM node:24-trixie-slim AS client
+WORKDIR /src
 COPY package.json package-lock.json ./
-
-FROM base AS build
 RUN npm ci
-COPY tsconfig.json tsconfig.server.json vite.config.ts ./
-COPY server/ ./server/
+COPY tsconfig.json vite.config.ts ./
+COPY scripts/ ./scripts/
 COPY shared/ ./shared/
 COPY web/ ./web/
-RUN npm run build && npm prune --omit=dev
+RUN npm run build:web
 
-FROM base AS runtime
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 TMPDIR=/home/node
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101-resolute@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01 AS build
+WORKDIR /src
+ENV NUGET_PACKAGES=/packages
+COPY global.json Directory.Build.props ./
+COPY AgentAutomation.Service/AgentAutomation.Service.csproj AgentAutomation.Service/packages.lock.json AgentAutomation.Service/
+RUN dotnet restore AgentAutomation.Service --locked-mode
+COPY AgentAutomation.Service/ AgentAutomation.Service/
 COPY migrations/ ./migrations/
+COPY --from=client /src/dist/contracts/ ./dist/contracts/
+COPY --from=client /src/dist/web/ ./dist/web/
+# Keep the SDK's native runtime aliases without storing two copies of the same library.
+RUN dotnet publish AgentAutomation.Service -c Release -r linux-x64 --self-contained false --no-restore \
+    -o /out -p:UseAppHost=false -p:CreateHardLinksForPublishFilesIfPossible=true \
+    && test -s /out/wwwroot/index.html && test -s /out/contracts/schemas.json \
+    && test -s /out/Licenses/GitHub.Copilot.Runtime-LICENSE.md \
+    && mkdir /out/Licenses/NuGet && cd /packages \
+    && find . -type f \( -iname 'license*' -o -iname '*eula*' -o -iname 'notice*' -o -iname '*thirdpartynotices*' -o -name '*.nuspec' \) \
+       -exec cp --parents '{}' /out/Licenses/NuGet/ \;
+
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute@sha256:5cc5fe85eb117efd296c76547c44d24ff2aea1e90000a881f0a1c15748efda60
+WORKDIR /app
+COPY --from=build /out/ ./
 COPY LICENSE THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /app/.copilot-runtime /data
-USER node
+ENV ASPNETCORE_ENVIRONMENT=Production ASPNETCORE_HTTP_PORTS=3000 HOME=/tmp \
+    DOTNET_EnableDiagnostics=0 COPILOT_TELEMETRY_DISABLED=true
+RUN install -d -o 1000 -g 1000 -m 0700 /app/.copilot-runtime /data
+USER 1000:1000
+RUN --network=none dotnet AgentAutomation.Service.dll --copilot-runtime-probe
 EXPOSE 3000
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s CMD ["node", "dist/server/probe.js", "/health"]
-CMD ["node", "dist/server/index.js"]
+HEALTHCHECK --interval=10s --timeout=4s --start-period=30s CMD ["dotnet", "AgentAutomation.Service.dll", "--health-probe"]
+ENTRYPOINT ["dotnet", "AgentAutomation.Service.dll"]

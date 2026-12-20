@@ -1,10 +1,8 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { test as base, expect, type Page } from "@playwright/test";
-import { createApplication } from "../../server/app.js";
-import { loadConfig } from "../../server/config.js";
-import { pool } from "../../server/db.js";
-import { runWorker } from "../../server/worker.js";
-import { testDatabase } from "../database.js";
 
 export const identity = {
   "X-Authentik-Uid": "synthetic-browser",
@@ -23,18 +21,20 @@ export async function create(page: Page, portal: string, path: string, data: obj
   return id;
 }
 
-export const test = base.extend<{ portal: string; managedAzure: boolean }>({
+export const test = base.extend<{ portal: string; managedAzure: boolean; managedOllama: boolean }>({
   managedAzure: [false, { option: true }],
-  portal: async ({ page, managedAzure }, use) => {
-    const fixture = await testDatabase();
-    const config = loadConfig({
-      ...fixture.env,
+  managedOllama: [false, { option: true }],
+  portal: async ({ page, managedAzure, managedOllama }, use) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      DOTNET_ROOT: process.env.DOTNET_ROOT,
+      TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
       BASE_URL: process.env.TEST_BASE_URL || "/",
       TRUSTED_PROXIES: "127.0.0.1",
       ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
-      LOG_LEVEL: "silent",
-      WORKER_CONCURRENCY: "1",
       ALLOWED_ORIGINS: "https://models.example.test",
+      ...(managedOllama && { OLLAMA_ENDPOINT: "http://ollama.example.test:11434" }),
       ...(managedAzure && {
         AZURE_RESOURCE_NAME: "fixture",
         AZURE_OPENAI_API_KEY: "synthetic-api-key",
@@ -42,49 +42,31 @@ export const test = base.extend<{ portal: string; managedAzure: boolean }>({
         AZURE_OPENAI_API_MODE: "responses",
         AZURE_OPENAI_DEFAULT_MODELS: "memory:small",
       }),
+    };
+    const host = spawn(
+      "dotnet",
+      ["AgentAutomation.Tests/bin/Release/net11.0/AgentAutomation.Tests.dll", "--browser"],
+      { env, stdio: ["pipe", "pipe", "inherit"] },
+    );
+    const closed = once(host, "close");
+    const lines = createInterface({ input: host.stdout });
+    const ready = new Promise<string>((resolve, reject) => {
+      lines.on("line", (line) => {
+        if (line.startsWith("READY ")) resolve(line.slice(6));
+        else if (line.includes('"LogLevel":"Error"')) console.error(line);
+      });
+      lines.once("close", () => reject(new Error("The ASP.NET browser fixture stopped before startup")));
     });
-    const db = pool(config.databaseUrl);
     try {
-      await fixture.prepare(db);
-      const { api, app } = await createApplication(config, db);
-      const controller = new AbortController();
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      app.providers = {
-        async models(_app, connection) {
-          return connection.config.deployments ?? [];
-        },
-        async generate(_app, request) {
-          await request.delta("Browser ");
-          await request.delta("**response**");
-          return {
-            text: "Browser **response**",
-            calls: [],
-            usage: {
-              providerId: request.connection.id,
-              model: request.model,
-              inputTokens: 12,
-              outputTokens: 3,
-              toolCalls: 0,
-              durationMs: 1,
-            },
-          };
-        },
-        async disconnect() {},
-      };
-      const worker = runWorker(app, fixture.schema, controller.signal);
-      try {
-        const origin = await api.listen({ host: "127.0.0.1", port: 0 });
-        await page.setExtraHTTPHeaders(identity);
-        await use(`${origin}${config.basePath}`);
-        expect(errors).toEqual([]);
-      } finally {
-        controller.abort();
-        await worker;
-        await api.close();
-      }
+      await page.setExtraHTTPHeaders(identity);
+      await use(await ready);
+      expect(errors).toEqual([]);
     } finally {
-      await fixture.close(db);
+      host.stdin.end();
+      const [code] = await closed;
+      expect(code).toBe(0);
     }
   },
 });

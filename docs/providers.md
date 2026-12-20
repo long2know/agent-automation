@@ -3,7 +3,37 @@
 Add a separate connection for each credential set. The server resolves it for the execution owner,
 not from browser or worker login state. Selecting a provider sends the prompt, selected history,
 instructions, and any included context to that provider. Only grant access to data it may process.
-Neither adapter chooses a fallback; an explicitly configured agent fallback is a runtime decision.
+Adapters do not choose a fallback; an explicitly configured agent fallback is a runtime decision.
+
+## Ollama
+
+To use a slower, self-hosted model for selected jobs, configure the existing
+Ollama server in `.env`. No second model service is bundled or auto-started.
+
+```dotenv
+AGENT_AUTOMATION_OLLAMA_ENDPOINT=http://ollama:11434
+AGENT_AUTOMATION_OLLAMA_MODEL=qwen3.5:latest
+AGENT_AUTOMATION_OLLAMA_CONTEXT_LENGTH=8192
+```
+
+Use an origin reachable from the application container, without `/api`.
+Only use HTTP on an isolated private network. Leave the endpoint empty to
+disable Ollama. Administrators get the private read-only provider by default;
+`AGENT_AUTOMATION_OLLAMA_USERS=authentik:example-uid` replaces that default
+with a comma-separated list of approved identities, independent of Azure.
+
+Install the exact tag on the server first. In **AI Providers**, test **Ollama**.
+In **Automations → Run an AI agent → Model override**, select Ollama and
+the installed model. This does not change the Azure default. You can also
+select Ollama for an agent, a chat or your own default. Raise the agent and
+job timeouts for slow inference; the Ollama provider deadline is ten minutes.
+
+The adapter checks `/api/tags` and `/api/show` before sending a prompt. It
+does not pull models, sends no Azure or Copilot credentials, rejects cloud
+models, and streams `/api/chat` with the configured `num_ctx`, bounded
+`num_predict` and thinking disabled. Tool calling requires model support
+and agent grants. For local-only work do not grant external search or other
+network tools, and do not configure a remote fallback.
 
 ## Azure OpenAI
 
@@ -99,9 +129,11 @@ revoke the underlying key or service principal in Azure.
 
 ### Azure credit estimate
 
-Configure **all six** `AGENT_AUTOMATION_AZURE_CREDIT_` settings or leave them
-empty. `VIEWER` is a single `authentik:<uid>`; `MONTHLY_USD` is the monthly
-allowance. `SUBSCRIPTION_ID`, `TENANT_ID`, `CLIENT_ID` and `CLIENT_SECRET`
+To enable the estimate, set `AGENT_AUTOMATION_AZURE_CREDIT_VIEWER` to a single
+`authentik:<uid>` and supply the four billing settings below with the same
+`AGENT_AUTOMATION_AZURE_CREDIT_` prefix. `MONTHLY_USD` is the monthly
+allowance (Compose default `150`); it does not enable billing access by itself.
+`SUBSCRIPTION_ID`, `TENANT_ID`, `CLIENT_ID` and `CLIENT_SECRET`
 belong to a separate Entra service principal with **Cost Management Reader**
 on that subscription. Do not use the OpenAI key. Only the viewer sees the
 credit ring or can call `/api/azure/credit`, including when a result is cached.
@@ -140,8 +172,10 @@ The global search box still searches local application records.
 
 1. Register an operator-owned **GitHub App** on GitHub.com with
    [Device Flow and expiring user tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
-   enabled. Configure `GITHUB_CLIENT_ID` (the **client ID**, not the app ID). The optional
-   `GITHUB_CLIENT_SECRET_FILE` enables remote token revocation; device authorization and
+   enabled. Set `AGENT_AUTOMATION_COPILOT_CLIENT_ID` (the **client ID**, not the app ID)
+   in `.env`. The optional `AGENT_AUTOMATION_COPILOT_CLIENT_SECRET` enables remote
+   token revocation. For the split stack use `GITHUB_CLIENT_ID` and
+   `GITHUB_CLIENT_SECRET_FILE` instead. Device authorization and
    [refresh](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)
    do not require an app secret. See [deployment](deployment.md) for secret mounts and key rotation.
 2. Create a **private** Copilot connection. No PAT, installation token, copied profile or
@@ -160,8 +194,8 @@ The global search box still searches local application records.
 
 ### What runs
 
-The adapter uses the pinned `@microsoft/copilot-sdk` 2.0.16 and its matching platform runtime.
-Keep optional platform packages installed and give the service user a private writable
+The adapter uses `Microsoft.Copilot.SDK` 2.0.16 for .NET and its matching
+platform runtime. Give the service user a private writable
 `.copilot-runtime/` in the application working directory (Compose uses a memory-backed mount).
 Each operation gets its own `empty`-mode stdio process and private home, a replacement environment
 without inherited credentials, no ambient login and no runtime listener. Session journals are
@@ -198,8 +232,9 @@ credits remain distinct from monetary cost. Missing usage measurements stay unkn
 
 ### Licensing and background use
 
-The installed SDK and platform package declare MIT licenses. That does **not** license access
-to the hosted service. GitHub documents [per-user GitHub App tokens](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth),
+The .NET SDK is MIT licensed. The bundled native runtime has a separate GitHub
+Copilot CLI license, included in the image. Neither grants access to the hosted
+service. GitHub documents [per-user GitHub App tokens](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth),
 [multi-user isolation](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy)
 and [background workers](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/backend-services).
 Each user needs their own eligible subscription. New prompts are attributed as automation, not
@@ -224,5 +259,5 @@ Device state, access and refresh tokens use the owner- and connection-bound encr
 store. Poll and refresh reservations use connection revisions so a late reply cannot restore a
 disconnected grant. A lost single-use exchange can require fresh interactive authorization.
 
-Run `node --import tsx --test 'server/providers/*.test.ts'` for synthetic HTTP and SDK tests.
+Run `dotnet test AgentAutomation.Tests -c Release` after `npm run build:web` for synthetic HTTP and SDK tests.
 They do not contact providers, prove live entitlements, or validate a real deployment's capabilities.

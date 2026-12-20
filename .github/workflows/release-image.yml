@@ -27,30 +27,19 @@ jobs:
             --label "org.opencontainers.image.version=$(jq -er .version package.json)" \
             --tag agent-automation:candidate .
       - name: Check packaged API, worker and frontend
+        shell: bash
         run: |
-          docker run --rm --network none -i agent-automation:candidate node --input-type=module <<'JS'
-          import assert from "node:assert/strict";
-          import { randomBytes } from "node:crypto";
-          import { createApplication } from "./dist/server/app.js";
-          import { loadConfig } from "./dist/server/config.js";
-          const { migrate } = await import("./dist/server/migrate.js");
-          await import("./dist/server/worker.js");
-          assert.notEqual(process.getuid(), 0);
-          const { api, app } = await createApplication(loadConfig({
-            PUBLIC_ORIGIN: "http://localhost:3000",
-            TRUSTED_PROXIES: "127.0.0.1",
-            ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
-            LOG_LEVEL: "silent",
-          }));
-          try {
-            await migrate(app.db);
-            assert.equal((await api.inject("/health")).statusCode, 200);
-            assert.equal((await api.inject("/ready")).statusCode, 200);
-            assert.match((await api.inject("/")).body, /Agent Automation/);
-          } finally {
-            await api.close();
-          }
-          JS
+          set -euo pipefail
+          AgentAutomation__Copilot__EncryptionKey=$(openssl rand -base64 32)
+          echo "::add-mask::$AgentAutomation__Copilot__EncryptionKey"
+          export AgentAutomation__Copilot__EncryptionKey
+          docker run -d --rm --name candidate -p 127.0.0.1:8931:3000 \
+            -e AgentAutomation__Copilot__EncryptionKey -e BASE_URL=/agent-automation agent-automation:candidate
+          trap 'docker stop candidate' EXIT
+          docker exec candidate sh -ec 'test "$(id -u)" -ne 0; ! command -v node'
+          timeout 60s bash -c 'until curl -fsS http://127.0.0.1:8931/ready; do sleep 1; done'
+          docker exec candidate dotnet AgentAutomation.Service.dll --health-probe
+          curl -fsS http://127.0.0.1:8931/agent-automation/ | grep -F '<base href="/agent-automation/"'
       - name: Publish latest and verify the registry digest
         env:
           GH_TOKEN: ${{ github.token }}
