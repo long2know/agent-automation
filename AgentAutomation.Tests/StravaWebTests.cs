@@ -61,11 +61,17 @@ public sealed partial class FitnessTests
         async Task Intercept(IRoute route)
         {
             var path = new Uri(route.Request.Url).AbsolutePath;
+            if (route.Request.Url == "https://www.google.com/recaptcha/api.js")
+            {
+                await route.FulfillAsync(new() { ContentType = "text/javascript", Body = "window.fixtureVerificationLoaded = true;" });
+                return;
+            }
             var signedIn = (await route.Request.HeaderValueAsync("cookie"))?.Contains("signed_in=1") == true;
             var html = path switch
             {
                 "/athlete/training" when !signedIn => """<script>location.replace('/login')</script>""",
                 "/login" => $$"""
+                    <script src="https://www.google.com/recaptcha/api.js"></script>
                     <form>
                       <input type="email" name="email" required>
                       <button type="submit">Log In</button>
@@ -73,7 +79,7 @@ public sealed partial class FitnessTests
                     <script>
                       document.querySelector('form').onsubmit = e => {
                         e.preventDefault();
-                        if (e.target.email.value !== 'athlete@example.test') return;
+                        if (!window.fixtureVerificationLoaded || e.target.email.value !== 'athlete@example.test') return;
                         const choosePassword = () => {
                           e.target.innerHTML = '<input type="password" name="password"><button type="button">Log in</button>';
                           const form = e.target;
@@ -138,7 +144,8 @@ public sealed partial class FitnessTests
         await using (var context = await browser.NewContextAsync())
         {
             context.SetDefaultTimeout(5000);
-            await context.RouteAsync("**/*", Intercept);
+            await context.RouteAsync("**/*", route => Fitness.WebResource(route.Request.Url, route.Request.IsNavigationRequest)
+                ? Intercept(route) : route.AbortAsync());
             var page = await context.NewPageAsync();
             Assert.Equal((LargeId, true),
                 await Fitness.WebAuthenticateAsync(page, "athlete@example.test", "synthetic password", default));
@@ -165,6 +172,15 @@ public sealed partial class FitnessTests
         var unrelated = await Assert.ThrowsAsync<AppError>(() => Fitness.WebActivityAsync(details, LargeId, "1002", default));
         Assert.Equal("not_found", unrelated.Code);
     }
+
+    [Theory]
+    [InlineData("https://www.google.com/recaptcha/api2/anchor", true)]
+    [InlineData("https://www.gstatic.com/recaptcha/releases/example/recaptcha__en.js", true)]
+    [InlineData("https://www.recaptcha.net/recaptcha/api.js", true)]
+    [InlineData("https://www.google.com/search", false)]
+    [InlineData("https://www.google.com.example.test/recaptcha/api.js", false)]
+    public void StravaAllowsVerificationFramesButNotUnrelatedGoogleRequests(string url, bool allowed) =>
+        Assert.Equal(allowed, Fitness.WebResource(url, navigation: true));
 
     [Theory]
     [InlineData(false, "find the password form")]

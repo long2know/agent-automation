@@ -120,12 +120,15 @@ internal sealed partial class Fitness
         return (NumericId(athlete) ?? throw WebLayout(), signedIn);
     }
 
-    private static bool WebResource(IRequest request)
+    internal static bool WebResource(string requestUrl, bool navigation)
     {
-        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var url) || url.Scheme != "https" ||
+        if (!Uri.TryCreate(requestUrl, UriKind.Absolute, out var url) || url.Scheme != "https" ||
             !url.IsDefaultPort || url.UserInfo.Length != 0) return false;
         if (url.Host == "www.strava.com") return true;
-        return !request.IsNavigationRequest && url.Host is
+        // Strava's sign-in form loads reCAPTCHA scripts and their verification frames.
+        if (url.Host is "www.google.com" or "www.recaptcha.net" or "www.gstatic.com")
+            return url.AbsolutePath.StartsWith("/recaptcha/", StringComparison.Ordinal);
+        return !navigation && url.Host is
             "web-assets.strava.com" or "d21y75miwcfqoq.cloudfront.net" or "d3nn82uaxijpm6.cloudfront.net" or
             "dgalywyr863hv.cloudfront.net" or "consent.cookiebot.com";
     }
@@ -161,7 +164,8 @@ internal sealed partial class Fitness
                 AcceptDownloads = false
             }).WaitAsync(ct);
             context.SetDefaultTimeout(app.Config.StravaWebNavigationTimeoutSeconds * 1000);
-            await context.RouteAsync("**/*", route => WebResource(route.Request) ? route.ContinueAsync() : route.AbortAsync());
+            await context.RouteAsync("**/*", route => WebResource(route.Request.Url, route.Request.IsNavigationRequest)
+                ? route.ContinueAsync() : route.AbortAsync());
             var page = await context.NewPageAsync().WaitAsync(ct);
             var (athlete, signedIn) = await WebAuthenticateAsync(
                 page, source.Credentials.Str("email"), source.Credentials.Str("password"), ct);
