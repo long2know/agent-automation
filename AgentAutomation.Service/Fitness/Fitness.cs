@@ -34,7 +34,7 @@ internal sealed partial class Fitness(App app) : IFitness
     {
         if (ctx.ActiveModel != null || ctx.Spec.Arr("steps").Any(step =>
                 step.Str("kind") == "agent" || step.Str("kind") == "tool" && step.Str("tool") == "search.azure"))
-            throw Unsupported("Use Strava exports, not OAuth or direct Endurain tools, with agents or Azure Web IQ");
+            throw Unsupported("Use uploaded Strava exports, not live Strava or direct Endurain tools, with agents or Azure Web IQ");
     }
 
     public async Task<JsonNode?> ExecuteAsync(RunContext ctx, JsonObject call, Connection connection)

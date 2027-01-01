@@ -1,0 +1,181 @@
+using Microsoft.Playwright;
+using System.Net.Http.Headers;
+
+namespace AgentAutomation.Tests;
+
+public sealed partial class FitnessTests
+{
+    [Fact]
+    public async Task StravaWebsiteCredentialsAreOptInPrivateAndWriteOnly()
+    {
+        var input = J.Object(new
+        {
+            kind = "strava",
+            name = "Website",
+            config = new { auth = "web", accountId = LargeId },
+            credentials = new { email = "athlete@example.test", password = "synthetic password" }
+        });
+        await using var disabled = await TestApp.CreateAsync();
+        await ApiAsync(disabled, HttpMethod.Post, "/connections", input, 400);
+
+        await using var test = await TestApp.CreateAsync(TestApp.Settings() with { AllowStravaWeb = true });
+        await ApiAsync(test, HttpMethod.Post, "/connections", input.With(new { visibility = "shared" }), 403);
+        await ApiAsync(test, HttpMethod.Post, "/connections", input.With(new
+        {
+            credentials = new { email = "athlete@example.test" }
+        }), 400);
+        var source = await ApiAsync(test, HttpMethod.Post, "/connections", input, 201);
+        Assert.Null(source.Obj("config").Text("accountId"));
+        Assert.False(source.ContainsKey("credentials"));
+        Assert.DoesNotContain("athlete@example.test", source.ToJsonString());
+        Assert.DoesNotContain("synthetic password", source.ToJsonString());
+
+        var connection = await test.App.Connections.GetAsync(source.Str("ownerId"), source.Str("id"));
+        Assert.Equal("synthetic password", connection.Credentials.Str("password"));
+        var route = "/connections/" + connection.Id;
+        await ApiAsync(test, HttpMethod.Get, route, status: 404, uid: "bob");
+        await ApiAsync(test, HttpMethod.Post, route + "/disconnect");
+        var secrets = await test.App.Db.OneAsync("SELECT ciphertext FROM credentials WHERE connection_id=$1", [connection.Id]);
+        Assert.Null(secrets);
+    }
+
+    [Fact]
+    public async Task BrowserSignsInThenReusesSessionAndReadsOnlyOwnedActivities()
+    {
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync();
+        string state;
+        var logins = 0;
+        async Task Intercept(IRoute route)
+        {
+            var path = new Uri(route.Request.Url).AbsolutePath;
+            var signedIn = (await route.Request.HeaderValueAsync("cookie"))?.Contains("signed_in=1") == true;
+            var html = path switch
+            {
+                "/athlete/training" when !signedIn => """<script>location.replace('/login')</script>""",
+                "/login" => """
+                    <form>
+                      <input type="email" name="email" required>
+                      <button type="submit">Continue</button>
+                    </form>
+                    <script>
+                      document.querySelector('form').onsubmit = e => {
+                        e.preventDefault();
+                        if (e.target.email.value !== 'athlete@example.test') return;
+                        e.target.innerHTML = '<input type="password" name="password"><button>Sign in</button>';
+                        e.target.onsubmit = ev => {
+                          ev.preventDefault();
+                          if (ev.target.password.value !== 'synthetic password') return;
+                          fetch('/fixture/sign-in', {method:'POST'}).then(() => location.assign('/dashboard'));
+                        };
+                      };
+                    </script>
+                    """,
+                "/fixture/sign-in" => "",
+                "/dashboard" => "<h1>Dashboard</h1>",
+                "/athlete/training" => $$"""
+                    <script>window.currentAthlete = { id: '{{LargeId}}' };</script>
+                    <table><tbody><tr class="training-activity-row">
+                      <td class="col-title"><a href="/activities/1001">First workout</a></td>
+                    </tr></tbody></table>
+                    <nav class="pagination"><button class="next_page">Next</button></nav>
+                    <script>
+                      document.querySelector('button').onclick = e => {
+                        document.querySelector('td a').href = '/activities/1002';
+                        e.target.disabled = true;
+                      };
+                    </script>
+                    """,
+                "/activities/1001" => $$"""
+                    <a href="/activities/1001/export_original">Export Original</a>
+                    <script>
+                      const fields = { name: 'Indoor run', sport_type: 'Run', trainer: true,
+                        description: 'Official results: https://results.example.test/1001',
+                        start_time: '2026-05-03T10:34:00-04:00', activityAthleteId: '{{LargeId}}' };
+                      window.pageView = { isOwner: () => true, currentAthlete: () => ({ id: '{{LargeId}}' }),
+                        activity: () => ({ id: '1001', get: name => fields[name] }) };
+                      window.Strava = { Labs: { Activities: { TrainingActivity: class {
+                        fetch({ success }) { success(); }
+                        get(name) { return fields[name]; }
+                      } } } };
+                    </script>
+                    """,
+                "/activities/1002" => "<script>window.pageView = { isOwner: () => false };</script>",
+                _ => throw new InvalidOperationException($"Unexpected fixture route: {path}")
+            };
+            var options = new RouteFulfillOptions { Body = html, ContentType = "text/html" };
+            if (path == "/fixture/sign-in")
+            {
+                logins++;
+                options.Headers = new Dictionary<string, string> { ["set-cookie"] = "signed_in=1; Path=/; Secure; HttpOnly" };
+            }
+            await route.FulfillAsync(options);
+        }
+
+        await using (var context = await browser.NewContextAsync())
+        {
+            await context.RouteAsync("**/*", Intercept);
+            var page = await context.NewPageAsync();
+            Assert.Equal((LargeId, true),
+                await Fitness.WebAuthenticateAsync(page, "athlete@example.test", "synthetic password", default));
+            state = await context.StorageStateAsync();
+        }
+        await using var renewed = await browser.NewContextAsync(new() { StorageState = state });
+        await renewed.RouteAsync("**/*", Intercept);
+        var training = await renewed.NewPageAsync();
+        Assert.Equal((LargeId, false),
+            await Fitness.WebAuthenticateAsync(training, "unused@example.test", "unused", default));
+        Assert.Equal(1, logins);
+
+        Assert.Equal("1001", Assert.Single(await Fitness.WebTrainingPageAsync(training, default)));
+        Assert.True(await Fitness.WebNextPageAsync(training, "1001", default));
+        Assert.Equal("1002", Assert.Single(await Fitness.WebTrainingPageAsync(training, default)));
+        Assert.False(await Fitness.WebNextPageAsync(training, "1002", default));
+        var details = await renewed.NewPageAsync();
+        var (activity, exportable) = await Fitness.WebActivityAsync(details, LargeId, "1001", default);
+        Assert.Equal("1001", activity.Str("stravaId"));
+        Assert.True(activity.Bool("trainer"));
+        Assert.Equal(DateTimeOffset.Parse("2026-05-03T14:34:00Z"), activity.Date("start"));
+        Assert.Contains("https://results.example.test/1001", activity.Str("description"));
+        Assert.True(exportable);
+        var unrelated = await Assert.ThrowsAsync<AppError>(() => Fitness.WebActivityAsync(details, LargeId, "1002", default));
+        Assert.Equal("not_found", unrelated.Code);
+    }
+
+    [Fact]
+    public async Task WebsiteOriginalDownloadKeepsSessionAtStravaAndChecksRecordingSize()
+    {
+        const string signedUrl = "https://strava-uploads.s3.us-east-1.amazonaws.com/recording?signature=fixture";
+        var payload = new byte[] { 1, 2, 3, 4 };
+        var calls = 0;
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            if (request.RequestUri?.Host == "www.strava.com")
+            {
+                Assert.Equal("/activities/1001/export_original", request.RequestUri.AbsolutePath);
+                Assert.Equal("signed_in=1", Assert.Single(request.Headers.GetValues("Cookie")));
+                var redirect = Reply("", 302);
+                redirect.Headers.Location = new Uri(signedUrl);
+                return Task.FromResult(redirect);
+            }
+            Assert.Equal(signedUrl, request.RequestUri?.AbsoluteUri);
+            Assert.False(request.Headers.Contains("Cookie"));
+            var original = new HttpResponseMessage
+            {
+                Content = new ByteArrayContent(payload)
+            };
+            original.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
+            { FileNameStar = "original.fit.gz" };
+            return Task.FromResult(original);
+        }));
+
+        var (filename, bytes) = await Fitness.FetchWebOriginalAsync(http, "1001", "signed_in=1", payload.Length, default);
+        Assert.Equal("original.fit.gz", filename);
+        Assert.Equal(payload, bytes);
+        var oversized = await Assert.ThrowsAsync<AppError>(() =>
+            Fitness.FetchWebOriginalAsync(http, "1001", "signed_in=1", payload.Length - 1, default));
+        Assert.Equal("file_too_large", oversized.Code);
+        Assert.Equal(4, calls);
+    }
+}

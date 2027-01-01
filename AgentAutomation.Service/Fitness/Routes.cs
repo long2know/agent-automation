@@ -14,14 +14,14 @@ internal sealed partial class Fitness
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private static async Task<byte[]> PartBytesAsync(Stream stream, int limit, CancellationToken ct)
+    private static async Task<byte[]> PartBytesAsync(Stream stream, int limit, CancellationToken ct, Func<AppError>? oversized = null)
     {
         using var output = new MemoryStream();
         var buffer = new byte[16384];
         int read;
         while ((read = await stream.ReadAsync(buffer, ct)) != 0)
         {
-            if (output.Length + read > limit) throw Invalid("The upload exceeds the permitted size");
+            if (output.Length + read > limit) throw oversized?.Invoke() ?? Invalid("The upload exceeds the permitted size");
             output.Write(buffer, 0, read);
         }
         return output.ToArray();
@@ -94,24 +94,30 @@ internal sealed partial class Fitness
         if (ownerId != source.OwnerId) throw Forbidden();
         CheckSource(source);
         var prepared = ActivityFiles.Prepare(file.Filename, file.Bytes, activity, app.Config.UploadBytes);
-        await app.Db.TransactionAsync(async tx =>
+        await StoreOriginalAsync(source, activity, file.Filename, file.Bytes, prepared.Format, replace: true, ct);
+        return activity;
+    }
+
+    private Task StoreOriginalAsync(Connection source, JsonObject activity, string filename, byte[] bytes, string format,
+        bool replace, CancellationToken ct) =>
+        app.Db.TransactionAsync(async tx =>
         {
-            await app.Connections.LockAsync(tx, ownerId, [sourceId], ct);
+            await app.Connections.LockAsync(tx, source.OwnerId, [source.Id], ct);
             var expiry = ArtifactExpiry(tx, "coalesce(CAST(settings->>'artifactDays' AS int),$7)");
             // A replacement within the same clock tick must not match the old import's cleanup.
             var version = tx.Sql("greatest(now(),activity_files.created_at+interval '1 microsecond')",
                 "greatest(now(),time_add(activity_files.created_at,1))");
-            await tx.ExecuteAsync($"""
+            var stored = await tx.ExecuteAsync($"""
                 INSERT INTO activity_files(owner_id,source_id,strava_id,activity,filename,bytes,expires_at)
                 SELECT $1,$2,$3,$4,$5,$6,{expiry} FROM platform WHERE id=1
                 ON CONFLICT(owner_id,source_id,strava_id) DO UPDATE SET activity=excluded.activity,
                     filename=excluded.filename,bytes=excluded.bytes,expires_at=excluded.expires_at,created_at={version}
-                """, [ownerId, sourceId, activity.Str("stravaId"), activity, file.Filename, file.Bytes,
-                    Schema.Parse("platform", new()).Int("artifactDays")], ct);
-            await tx.AuditAsync(ownerId, "fitness.file_staged", sourceId, J.Object(new { prepared.Format }), ct);
+                WHERE $8 OR activity_files.expires_at<=now()
+                """, [source.OwnerId, source.Id, activity.Str("stravaId"), activity, filename, bytes,
+                    Schema.Parse("platform", new()).Int("artifactDays"), replace], ct);
+            if (stored != 0)
+                await tx.AuditAsync(source.OwnerId, "fitness.file_staged", source.Id, J.Object(new { format }), ct);
         }, ct);
-        return activity;
-    }
 
     private async Task<JsonObject> MigrateAsync(HttpContext http, CancellationToken ct)
     {

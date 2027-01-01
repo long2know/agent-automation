@@ -60,7 +60,7 @@ function AccountPicker({
 
 function Workspace({ connections }: { connections: Connection[] }) {
   const ui = useUiStyles();
-  const { user, stravaEnabled } = useSession();
+  const { user, stravaEnabled, stravaWebEnabled } = useSession();
   const sources = connections.filter((c) => c.kind === "strava" && c.ownerId === user.id && selectable(c));
   const destinations = connections.filter((c) => c.kind === "endurain" && selectable(c));
   const [sourceId, setSourceId] = useState(sources.length === 1 ? sources[0].id : "");
@@ -69,9 +69,11 @@ function Workspace({ connections }: { connections: Connection[] }) {
   const [revision, changed] = useReducer((value: number) => value + 1, 0);
   const source = sources.find((c) => c.id === sourceId);
   const destination = destinations.find((c) => c.id === destinationId);
-  const sourceReady = source && available(source, stravaEnabled);
+  const sourceReady = source && available(source, stravaEnabled, stravaWebEnabled);
   const pair =
-    sourceReady && destination && available(destination, stravaEnabled) ? { source, destination } : undefined;
+    sourceReady && destination && available(destination, stravaEnabled, stravaWebEnabled)
+      ? { source, destination }
+      : undefined;
   const close = () => setDialog(undefined);
   return (
     <>
@@ -99,13 +101,13 @@ function Workspace({ connections }: { connections: Connection[] }) {
         </div>
         <div className={ui.muted}>
           Exports use your supplied metadata.{" "}
-          {stravaEnabled
-            ? "OAuth discovers metadata only; Strava API data cannot be used in AI workflows."
-            : "No Strava app registration is needed for exports."}{" "}
+          {stravaWebEnabled && "Website sign-in downloads available originals during sync. "}
+          {stravaEnabled && "OAuth discovers metadata only. "}
           New imports require an original file; metadata is never used to reconstruct one. If you synced
           before, import state.json first to avoid duplicates.
         </div>
-        {((source && !sourceReady) || (destination && !available(destination, stravaEnabled))) && (
+        {((source && !sourceReady) ||
+          (destination && !available(destination, stravaEnabled, stravaWebEnabled))) && (
           <MessageBar intent="warning">
             <MessageBarBody>
               A selected account needs attention.{" "}
@@ -132,7 +134,7 @@ function Workspace({ connections }: { connections: Connection[] }) {
 }
 
 export default function Fitness() {
-  const { stravaEnabled } = useSession();
+  const { stravaEnabled, stravaWebEnabled } = useSession();
   const connections = useResource(["connections", "fitness"], async (signal) => {
     const byKind = (kind: "strava" | "endurain") =>
       allPages((params, signal) => api.connections.list({ ...params, kind }, signal), signal);
@@ -145,7 +147,9 @@ export default function Fitness() {
       description="One-way synchronization from Strava to Endurain. Deletions are never propagated."
       actions={
         <>
-          <Link to="/connections?new=strava">{stravaEnabled ? "Connect with Strava" : "Add Strava"}</Link>
+          <Link to="/connections?new=strava">
+            {stravaEnabled || stravaWebEnabled ? "Connect with Strava" : "Add Strava"}
+          </Link>
           <Link to="/connections?new=endurain">Add Endurain</Link>
         </>
       }

@@ -26,11 +26,13 @@ export const test = base.extend<{
   managedAzure: boolean;
   managedOllama: boolean;
   strava: boolean;
+  stravaWeb: boolean;
 }>({
   managedAzure: [false, { option: true }],
   managedOllama: [false, { option: true }],
   strava: [false, { option: true }],
-  portal: async ({ page, managedAzure, managedOllama, strava }, use) => {
+  stravaWeb: [false, { option: true }],
+  portal: async ({ page, managedAzure, managedOllama, strava, stravaWeb }, use) => {
     const env = {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
@@ -39,6 +41,7 @@ export const test = base.extend<{
       BASE_URL: process.env.TEST_BASE_URL || "/",
       TRUSTED_PROXIES: "127.0.0.1",
       ENCRYPTION_KEYS: randomBytes(32).toString("base64"),
+      ...(stravaWeb && { AgentAutomation__Strava__WebEnabled: "true" }),
       ...(strava && {
         AgentAutomation__Strava__Enabled: "true",
         AgentAutomation__Strava__ClientId: "42",

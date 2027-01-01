@@ -253,6 +253,7 @@ internal sealed class Configuration(IConfiguration source)
             GitHubClientId = Get("Copilot:ClientId", "GITHUB_CLIENT_ID"),
             GitHubClientSecret = Secret("Copilot:ClientSecret", "GITHUB_CLIENT_SECRET"),
             AllowStravaApi = Flag("Strava:Enabled", "ALLOW_STRAVA_API"),
+            AllowStravaWeb = Flag("Strava:WebEnabled", "ALLOW_STRAVA_WEB"),
             StravaClientId = Get("Strava:ClientId", "STRAVA_CLIENT_ID"),
             StravaClientSecret = Secret("Strava:ClientSecret", "STRAVA_CLIENT_SECRET"),
             UploadBytes = Number("UploadBytes", "UPLOAD_BYTES", 16 * 1024 * 1024, 1, 64 * 1024 * 1024),

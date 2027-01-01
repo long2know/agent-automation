@@ -73,7 +73,7 @@ function ServiceAddress({ form, connection }: FieldProps) {
 }
 
 function Authentication({ form, connection }: FieldProps) {
-  const { stravaEnabled } = useSession();
+  const { stravaEnabled, stravaWebEnabled } = useSession();
   const ui = useUiStyles();
   const kind = form.watch("kind");
   const auth = form.watch("config.auth");
@@ -105,7 +105,13 @@ function Authentication({ form, connection }: FieldProps) {
                 }}
               >
                 {authentication[kind].map((method) => (
-                  <option key={method} value={method} disabled={method === "oauth" && !stravaEnabled}>
+                  <option
+                    key={method}
+                    value={method}
+                    disabled={
+                      (method === "oauth" && !stravaEnabled) || (method === "web" && !stravaWebEnabled)
+                    }
+                  >
                     {methods[method]}
                   </option>
                 ))}
@@ -148,7 +154,9 @@ function Authentication({ form, connection }: FieldProps) {
             Credentials are write-only.{" "}
             {keep
               ? "Leave all credential fields blank to keep the current credentials, or replace them together."
-              : "Enter the values without an authorization prefix."}
+              : auth === "web"
+                ? "Use the email and password you enter on the Strava website."
+                : "Enter the values without an authorization prefix."}
           </div>
           {fields.map(({ key, label }) => (
             <FormField
@@ -159,9 +167,9 @@ function Authentication({ form, connection }: FieldProps) {
             >
               <Input
                 {...form.register(`credentials.${key}`)}
-                type="password"
-                autoComplete="new-password"
-                maxLength={16384}
+                type={key === "email" ? "email" : "password"}
+                autoComplete={key === "email" ? "off" : "new-password"}
+                maxLength={key === "email" ? 254 : key === "password" ? 1024 : 16384}
                 spellCheck={false}
               />
             </FormField>
@@ -172,10 +180,12 @@ function Authentication({ form, connection }: FieldProps) {
   );
 }
 
-function guidance(kind: ConnectionKind, stravaEnabled: boolean, signingIn: boolean) {
+function guidance(kind: ConnectionKind, stravaEnabled: boolean, auth: ConnectionInput["config"]["auth"]) {
   switch (kind) {
     case "strava":
-      if (signingIn)
+      if (auth === "web")
+        return "The worker signs in to Strava, reads your training log and downloads available originals. No Strava API app is required.";
+      if (auth === "oauth")
         return "Sign in on Strava and allow access to your activities. Scheduled jobs renew access automatically. Strava supplies metadata, not original files or data for AI workflows.";
       return stravaEnabled
         ? "Use your own exports, or select Sign in with Strava for automatic activity discovery."
@@ -197,16 +207,16 @@ interface Props {
   kind: ConnectionKind;
   connection?: Connection;
   onClose: () => void;
-  onSaved: (connection: Connection, authorize: boolean) => void;
+  onSaved: (connection: Connection, authorize: boolean, testError?: unknown) => void;
 }
 
 export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) {
   const ui = useUiStyles();
   const styles = useStyles();
-  const { stravaEnabled, copilotEnabled, user } = useSession();
+  const { stravaEnabled, stravaWebEnabled, copilotEnabled, user } = useSession();
   const form = useForm({
     resolver: zodResolver(editorSchema(connection)),
-    defaultValues: initialValues(kind, connection, stravaEnabled),
+    defaultValues: initialValues(kind, connection, stravaEnabled, stravaWebEnabled),
   });
   const [error, setError] = useState<unknown>();
   const request = useRef<AbortController | undefined>(undefined);
@@ -216,7 +226,12 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
   const reconnect = connection?.status === "disconnected";
   const authorize = (!connection || reconnect) && (auth === "device" || auth === "oauth");
   const authorizeLabel = auth === "oauth" ? "Connect with Strava" : "Save and authorize";
-  const unavailable = kind === "copilot" ? !copilotEnabled : auth === "oauth" && !stravaEnabled;
+  const unavailable =
+    kind === "copilot"
+      ? !copilotEnabled
+      : (auth === "oauth" && !stravaEnabled) || (auth === "web" && !stravaWebEnabled);
+  const testWeb =
+    auth === "web" && (connection?.status !== "connected" || !!form.watch("credentials.password"));
   const action = reconnect ? "Reconnect" : connection ? "Edit" : "Add";
 
   async function save(input: ConnectionInput) {
@@ -233,9 +248,17 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
       if (!controller.signal.aborted) setError(error);
       return;
     }
+    let testError: unknown;
+    if (input.config.auth === "web" && testWeb) {
+      try {
+        saved = await api.connections.test(saved.id, controller.signal);
+      } catch (error) {
+        testError = error;
+      }
+    }
     if (!controller.signal.aborted) {
       form.reset(initialValues(kind, saved));
-      onSaved(saved, authorize);
+      onSaved(saved, authorize, testError);
     }
   }
 
@@ -246,13 +269,15 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
           <MessageBarBody>
             {kind === "copilot"
               ? "Ask the operator to configure a GitHub App with device flow and expiring user access tokens."
-              : "Strava OAuth is disabled. Create a new connection for user-supplied exports."}
+              : "This Strava authentication method is disabled on the server."}
           </MessageBarBody>
         </MessageBar>
       ) : (
         <Form
           onSubmit={form.handleSubmit(save)}
-          submitLabel={authorize ? authorizeLabel : reconnect ? "Reconnect" : "Save"}
+          submitLabel={
+            testWeb ? "Save and connect" : authorize ? authorizeLabel : reconnect ? "Reconnect" : "Save"
+          }
           onCancel={onClose}
           busy={isSubmitting}
           error={error}
@@ -270,8 +295,8 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
               }
             }}
           >
-            <div className={ui.muted}>{guidance(kind, stravaEnabled, auth === "oauth")}</div>
-            {kind === "strava" && !stravaEnabled && user.admin && (
+            <div className={ui.muted}>{guidance(kind, stravaEnabled, auth)}</div>
+            {kind === "strava" && !stravaEnabled && !stravaWebEnabled && user.admin && (
               <details>
                 <summary>Optional: enable Strava API discovery</summary>
                 <div>
@@ -282,6 +307,10 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
                   with this portal’s hostname as the callback domain. Set
                   AGENT_AUTOMATION_ALLOW_STRAVA_API=true, AGENT_AUTOMATION_STRAVA_CLIENT_ID and
                   AGENT_AUTOMATION_STRAVA_CLIENT_SECRET in the server’s .env and recreate the container.
+                </div>
+                <div>
+                  For website sign-in and original downloads instead, set
+                  AGENT_AUTOMATION_ALLOW_STRAVA_WEB=true and recreate the container.
                 </div>
               </details>
             )}

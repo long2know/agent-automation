@@ -165,6 +165,19 @@ internal services. The origin list is not a firewall.
 Strava settings unset for that workflow. Endurain needs no `.env` entry
 unless you opted into an origin list; in that case include its HTTPS origin.
 
+To use Strava's website instead, set `AGENT_AUTOMATION_ALLOW_STRAVA_WEB=true`
+in the single-container stack (or `ALLOW_STRAVA_WEB=true` in the split stack),
+then recreate the application containers with a new image that includes
+this feature. When building from source, follow the local build instructions
+above. The image includes
+Chromium. For a non-container install, run
+`npx --no-install playwright install --with-deps chromium` after `npm ci`.
+Enter the athlete's Strava email and password in **Connections**, not in the
+environment. The vault stores them and the isolated browser session. Only
+email/password accounts are supported; website challenges can interrupt
+unattended execution. Disconnecting removes the stored credentials and session
+from Agent Automation.
+
 For optional [Strava OAuth](https://developers.strava.com/docs/authentication/), the
 operator [registers an application](https://www.strava.com/settings/api)
 once. Set **Authorization Callback Domain** to the portal's public hostname

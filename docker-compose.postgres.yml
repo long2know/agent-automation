@@ -83,6 +83,7 @@ x-runtime: &runtime
     STRAVA_CLIENT_ID: ${STRAVA_CLIENT_ID:-}
     STRAVA_CLIENT_SECRET_FILE: /run/secrets/strava_client_secret
     ALLOW_STRAVA_API: ${ALLOW_STRAVA_API:-false}
+    ALLOW_STRAVA_WEB: ${ALLOW_STRAVA_WEB:-false}
   secrets: [pg_password, encryption_keys, github_client_secret, strava_client_secret]
 
 x-health: &health

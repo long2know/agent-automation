@@ -104,7 +104,7 @@ internal sealed partial class Tools(App app) : ITools
     private static JsonObject Bind(JsonObject definition, JsonObject connection)
     {
         var bound = definition.With(new { connectionId = connection.Str("id") });
-        if (connection.Str("kind") == "strava" && connection.Obj("config").Text("auth") == "oauth")
+        if (connection.Str("kind") == "strava" && connection.Obj("config").Text("auth") is "oauth" or "web")
             bound["agentAllowed"] = false;
         return bound;
     }

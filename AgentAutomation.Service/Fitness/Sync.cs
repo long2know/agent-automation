@@ -129,12 +129,19 @@ internal sealed partial class Fitness
     private async Task<ImportJob> UploadOriginalAsync(RunContext ctx, Connection source, Endurain target,
         JsonObject input, ImportState row)
     {
-        var original = await app.Db.OneAsync("""
+        Task<JsonObject?> StagedAsync() => app.Db.OneAsync("""
             SELECT filename,bytes,activity,CAST(created_at AS text) AS version FROM activity_files
             WHERE owner_id=$1 AND source_id=$2 AND strava_id=$3 AND expires_at>now()
-            """, [ctx.OwnerId, row.SourceId, row.StravaId], ctx.Ct)
-            ?? throw new AppError(422, "needs_file", "Metadata only: supply the original exported activity file");
+            """, [ctx.OwnerId, row.SourceId, row.StravaId], ctx.Ct);
         var rejected = row.Status == "upload_rejected";
+        var original = await StagedAsync();
+        if (original == null && source.Config.Str("auth") == "web" && !rejected)
+        {
+            await DownloadWebOriginalAsync(source, row.StravaId, ctx.Ct);
+            original = await StagedAsync();
+        }
+        if (original == null)
+            throw new AppError(422, "needs_file", "Metadata only: supply the original exported activity file");
         var version = original.Str("version");
         if (rejected && (row.Hash == null || row.Checkpoint == null || row.Checkpoint.Text("version") == version))
             throw ReplacementRequired();
@@ -275,7 +282,7 @@ internal sealed partial class Fitness
                 var state = Preview(item, scope, input, ctx.Id);
                 activities.Add(Outcome(item, state, item.Previous.Text("activity_id")));
                 if (state is "in_progress" or "skipped") skippedCount++;
-                else if (state is not ("ready" or "pending_metadata" or "awaiting_import")) errorCount++;
+                else if (state is not ("ready" or "download_on_sync" or "pending_metadata" or "awaiting_import")) errorCount++;
                 continue;
             }
             if (!batch.Receipts.TryGetValue(item.StravaId, out var activity))

@@ -36,6 +36,7 @@ function ReviewedPlan({ source, destination, input, result }: Plan & { result: S
     ["executions", "dashboard", "fitness"],
   );
   const ready = result.activities.filter((item) => item.status === "ready").length;
+  const downloads = result.activities.filter((item) => item.status === "download_on_sync").length;
   const pending = result.activities.filter((item) =>
     ["pending_metadata", "awaiting_import"].includes(item.status),
   ).length;
@@ -43,6 +44,7 @@ function ReviewedPlan({ source, destination, input, result }: Plan & { result: S
     <>
       <div className={ui.row} aria-live="polite">
         <Body1Strong>Ready: {ready}</Body1Strong>
+        {downloads > 0 && <span>Download on sync: {downloads}</span>}
         <span>Resumable: {pending}</span>
         <span>Skipped: {result.skippedCount}</span>
         <span>Need attention: {result.errorCount}</span>
@@ -76,7 +78,7 @@ function ReviewedPlan({ source, destination, input, result }: Plan & { result: S
         <Button
           icon={<PlayRegular />}
           appearance="primary"
-          disabled={ready + pending === 0}
+          disabled={ready + pending + downloads === 0}
           onClick={() => {
             sync.reset();
             setConfirm(true);

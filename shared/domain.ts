@@ -107,7 +107,7 @@ export interface ModelInfo {
 }
 export const connectionConfig = z.strictObject({
   endpoint: z.url().max(2048).optional(),
-  auth: z.enum(["key", "entra", "device", "oauth", "bearer", "none", "export"]).optional(),
+  auth: z.enum(["key", "entra", "device", "oauth", "bearer", "none", "export", "web"]).optional(),
   apiMode: azureApiMode.optional(),
   apiVersion: z
     .string()

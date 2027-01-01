@@ -143,11 +143,20 @@ function disconnectMessage(connection: Connection) {
 interface Props {
   connection: Connection;
   flow: AuthorizationFlow;
+  initialTestError?: unknown;
+  clearInitialTestError: () => void;
   onClose: () => void;
   onEdit: () => void;
 }
 
-export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) {
+export function ConnectionDetails({
+  connection,
+  flow,
+  initialTestError,
+  clearInitialTestError,
+  onClose,
+  onEdit,
+}: Props) {
   const ui = useUiStyles();
   const client = useQueryClient();
   const { user } = useSession();
@@ -216,6 +225,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
               disabled={busy}
               onClick={() => {
                 flow.stop();
+                clearInitialTestError();
                 test.mutate(id, { onError: () => void refreshConnections(client) });
               }}
             >
@@ -252,6 +262,7 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
           )}
         </div>
         {test.error && !flow.current && <ErrorState error={test.error} />}
+        {active && !!initialTestError && <ErrorState error={initialTestError} />}
         {disconnect.error && <ErrorState error={disconnect.error} />}
         {active && canManage && mustAuthorize && (
           <div className={ui.muted}>Disconnect the account before deleting it.</div>
@@ -266,7 +277,9 @@ export function ConnectionDetails({ connection, flow, onClose, onEdit }: Props) 
             {kind === "strava" &&
               (config.auth === "export"
                 ? "Testing checks local export configuration only. "
-                : "OAuth provides activity metadata, not original files. ")}
+                : config.auth === "web"
+                  ? "Scheduled jobs reuse the encrypted website session and sign in again when needed. "
+                  : "OAuth provides activity metadata, not original files. ")}
             Manage original uploads and synchronization in <Link to="/fitness">Fitness</Link>.
           </div>
         )}

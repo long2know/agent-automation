@@ -29,7 +29,10 @@ imported. The fitness connector follows the
 [Endurain v0.22.3 job contract](https://github.com/endurain-project/endurain/blob/v0.22.3/docs/integrate/background-operations.md)
 and the supplied specification, not a probe of the deployed service. Strava's
 [official API](https://developers.strava.com/docs/reference/) does not provide
-an original recording download. Use user-supplied exports. The optional OAuth
+an original recording download. The opt-in website connection uses an isolated
+Chromium context and the connection vault, verifies athlete identity and stages
+originals through the same durable path as user-supplied exports. It is
+restricted to deterministic execution. The optional OAuth
 path requires operator authorization under the [Strava API policy](https://www.strava.com/legal/api_policy);
 leave it disabled if your intended storage, processing or transfer is not permitted.
 

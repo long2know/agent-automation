@@ -34,6 +34,12 @@ internal sealed partial class Fitness
             if (source.Config.Str("accountId").Length == 0) throw Invalid("Provide a stable source account identifier");
             return;
         }
+        if (source.Config.Str("auth") == "web")
+        {
+            CheckWebCredentials(source);
+            if (source.Config.Text("accountId") is null) throw WebReauthorize("Test this Strava connection first");
+            return;
+        }
         OAuth(source);
         if (source.Status == "authorization" || source.Config.Str("accountId").Length == 0 ||
             source.Credentials.Str("refreshToken").Length == 0) throw Reauthorize();
@@ -263,6 +269,11 @@ internal sealed partial class Fitness
 
     private async Task TestStravaAsync(Connection source, CancellationToken ct)
     {
+        if (source.Config.Str("auth") == "web")
+        {
+            await WithStravaWebAsync(source, (_, _) => Task.FromResult(true), ct);
+            return;
+        }
         CheckSource(source);
         if (source.Config.Str("auth") == "export") return;
         if (await StravaGetAsync(source, "/athlete", ct) is not JsonObject athlete ||

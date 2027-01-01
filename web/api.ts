@@ -85,6 +85,7 @@ const sessionSchema = z.object({
   }),
   copilotEnabled: z.boolean(),
   stravaEnabled: z.boolean(),
+  stravaWebEnabled: z.boolean().default(false),
   logoutUrl: z.url().optional(),
   canViewAzureCredit: z.boolean().optional(),
   azureDefault: modelRef.optional(),

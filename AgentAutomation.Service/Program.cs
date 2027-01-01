@@ -15,6 +15,11 @@ internal static class Program
                 client.PingAsync("ready", timeout.Token), timeout.Token);
             return 0;
         }
+        if (args is ["--strava-browser-probe"])
+        {
+            await Fitness.ProbeStravaBrowserAsync();
+            return 0;
+        }
         var env = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var port = env["PORT"] ?? env["ASPNETCORE_HTTP_PORTS"] ?? "3000";
         if (args is ["--health-probe"])

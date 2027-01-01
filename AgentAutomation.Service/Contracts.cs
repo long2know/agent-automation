@@ -29,6 +29,7 @@ internal sealed record AppSettings
     public string? GitHubClientId { get; init; }
     public string? GitHubClientSecret { get; init; }
     public bool AllowStravaApi { get; init; }
+    public bool AllowStravaWeb { get; init; }
     public string? StravaClientId { get; init; }
     public string? StravaClientSecret { get; init; }
     public int UploadBytes { get; init; } = 16 * 1024 * 1024;

@@ -150,6 +150,14 @@
         "resolved": "8.14.0",
         "contentHash": "iwbCpSjD3ehfTwBhtSNEtKPK0ICun6ov7Ibx6ISNA9bfwIyzI2Siwyi9eJFCJBwxowK9xcA1mj+jBWiigeqgcQ=="
       },
+      "Microsoft.Playwright": {
+        "type": "Transitive",
+        "resolved": "1.66.1",
+        "contentHash": "LwJ85+1PzaFjGY56HLsly9NT3uejLivOyIc2BzasLy5zFoFhfTVfflytr1P6DzYLpM0gwyUROaTbqFXH6igbnQ==",
+        "dependencies": {
+          "Microsoft.Bcl.AsyncInterfaces": "6.0.0"
+        }
+      },
       "Microsoft.TestPlatform.ObjectModel": {
         "type": "Transitive",
         "resolved": "18.13.0",
@@ -285,6 +293,7 @@
           "JsonSchema.Net": "[9.7.3, )",
           "Microsoft.Copilot.SDK": "[2.0.16, )",
           "Microsoft.Data.Sqlite": "[11.0.1, )",
+          "Microsoft.Playwright": "[1.66.1, )",
           "ModelContextProtocol": "[2.5.0, )",
           "Npgsql": "[11.0.0, )"
         }
