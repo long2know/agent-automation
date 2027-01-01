@@ -39,6 +39,23 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public async Task StravaWebsiteTimeoutOverridesReachTheServerAndPortal()
+    {
+        var settings = Load(("STRAVA_BROWSER_LAUNCH_TIMEOUT_SECONDS", "55"),
+            ("AgentAutomation:Strava:WebNavigationTimeoutSeconds", "80"),
+            ("STRAVA_WEB_TEST_TIMEOUT_SECONDS", "220"));
+        Assert.Equal(55, settings.StravaBrowserLaunchTimeoutSeconds);
+        Assert.Equal(80, settings.StravaWebNavigationTimeoutSeconds);
+        await using var fixture = await TestApp.CreateAsync(settings with { SqlitePath = ":memory:" });
+        using var session = await fixture.SendAsync(HttpMethod.Get, "/agent-automation/api/session");
+        session.EnsureSuccessStatusCode();
+        var payload = await session.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(220, payload.Int("stravaWebTestTimeoutSeconds"));
+        Assert.Throws<InvalidOperationException>(() =>
+            Load(("STRAVA_WEB_TEST_TIMEOUT_SECONDS", "601")));
+    }
+
+    [Fact]
     public void RenamingTheEncryptionKeyKeepsExistingCredentialsReadable()
     {
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

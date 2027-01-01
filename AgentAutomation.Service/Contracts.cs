@@ -30,6 +30,12 @@ internal sealed record AppSettings
     public string? GitHubClientSecret { get; init; }
     public bool AllowStravaApi { get; init; }
     public bool AllowStravaWeb { get; init; }
+    public const int DefaultStravaBrowserLaunchTimeoutSeconds = 30;
+    public const int DefaultStravaWebNavigationTimeoutSeconds = 45;
+    public const int DefaultStravaWebTestTimeoutSeconds = 150;
+    public int StravaBrowserLaunchTimeoutSeconds { get; init; } = DefaultStravaBrowserLaunchTimeoutSeconds;
+    public int StravaWebNavigationTimeoutSeconds { get; init; } = DefaultStravaWebNavigationTimeoutSeconds;
+    public int StravaWebTestTimeoutSeconds { get; init; } = DefaultStravaWebTestTimeoutSeconds;
     public string? StravaClientId { get; init; }
     public string? StravaClientSecret { get; init; }
     public int UploadBytes { get; init; } = 16 * 1024 * 1024;

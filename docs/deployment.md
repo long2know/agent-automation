@@ -182,6 +182,20 @@ email/password accounts are supported; website challenges can interrupt
 unattended execution. Disconnecting removes the stored credentials and session
 from Agent Automation.
 
+Tune the website connection in `.env` if Chromium or Strava responds slowly:
+
+| Single-container setting | Default | Valid range |
+| --- | --- | --- |
+| `AGENT_AUTOMATION_STRAVA_BROWSER_LAUNCH_TIMEOUT_SECONDS` | 30 seconds | 5–120 |
+| `AGENT_AUTOMATION_STRAVA_WEB_NAVIGATION_TIMEOUT_SECONDS` | 45 seconds | 5–180 |
+| `AGENT_AUTOMATION_STRAVA_WEB_TEST_TIMEOUT_SECONDS` | 150 seconds | 30–600 |
+
+The split stack uses the same names without `AGENT_AUTOMATION_`. The navigation
+limit applies to each page load or sign-in control. The test limit covers the
+entire **Save and connect** or **Test connection** attempt, including multiple
+redirects. The portal waits 10 seconds longer than the server. If you use a
+custom reverse proxy, set its response timeout above the test limit.
+
 For optional [Strava OAuth](https://developers.strava.com/docs/authentication/), the
 operator [registers an application](https://www.strava.com/settings/api)
 once. Set **Authorization Callback Domain** to the portal's public hostname

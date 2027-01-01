@@ -51,7 +51,8 @@ internal sealed class Platform(App app) : IRoutes
             logoutUrl = new Uri(new Uri(ctx.PublicOrigin()), config.LogoutUrl).AbsoluteUri,
             canViewAzureCredit = await app.Azure.CanViewCreditAsync(owner, ct),
             stravaEnabled = config.AllowStravaApi && config.StravaClientId != null && config.StravaClientSecret != null,
-            stravaWebEnabled = config.AllowStravaWeb
+            stravaWebEnabled = config.AllowStravaWeb,
+            stravaWebTestTimeoutSeconds = config.StravaWebTestTimeoutSeconds
         });
         if (config.Azure != null && (await ReadPlatform(ct))["model"] == null)
         {

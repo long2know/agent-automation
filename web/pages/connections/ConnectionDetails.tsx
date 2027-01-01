@@ -159,7 +159,7 @@ export function ConnectionDetails({
 }: Props) {
   const ui = useUiStyles();
   const client = useQueryClient();
-  const { user } = useSession();
+  const { user, stravaWebTestTimeoutSeconds } = useSession();
   const { id, kind, status, config } = connection;
   const { canManage, canEdit } = connectionPermissions(connection, user);
   const disconnected = status === "disconnected";
@@ -167,7 +167,16 @@ export function ConnectionDetails({
   const active = !disconnected && !disconnecting;
   const mustAuthorize = interactive(connection);
   const [confirm, setConfirm] = useState<"disconnect" | "delete">();
-  const test = useAction(api.connections.test, ["connections", "dashboard"], "Connection test passed");
+  const test = useAction(
+    (connectionId: string) =>
+      api.connections.test(
+        connectionId,
+        undefined,
+        config.auth === "web" ? stravaWebTestTimeoutSeconds : undefined,
+      ),
+    ["connections", "dashboard"],
+    "Connection test passed",
+  );
   const saveTools = useToolSave(connection);
   const disconnect = useAction(
     async (connectionId: string) => {

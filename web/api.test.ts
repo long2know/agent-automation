@@ -45,6 +45,21 @@ test("request failures preserve correlation IDs and distinguish caller cancellat
   await assert.rejects(api.dashboard(AbortSignal.abort()), { name: "AbortError" });
 });
 
+test("a website connection test can finish after the normal request deadline", async (t) => {
+  t.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
+    milliseconds <= 30_000
+      ? AbortSignal.abort(new DOMException("Normal request deadline elapsed", "TimeoutError"))
+      : new AbortController().signal,
+  );
+  t.mock.method(globalThis, "fetch", async (_path: string, init: RequestInit) => {
+    init.signal?.throwIfAborted();
+    return Response.json({ id: "connection" });
+  });
+
+  await assert.rejects(api.connections.test("connection"), ApiFailure);
+  assert.equal((await api.connections.test("connection", undefined, 220)).id, "connection");
+});
+
 test("live events resume by cursor, reject unrelated runs and close on end or abort", (t) => {
   class TestSource extends EventTarget {
     static current: TestSource;

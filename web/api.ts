@@ -52,6 +52,7 @@ import {
 export type PageParams = { q?: string; offset?: number; limit?: number };
 type Params = Record<string, string | number | undefined>;
 type RequestOptions = {
+  timeoutMs?: number;
   method?: "GET" | "POST" | "PUT" | "DELETE";
   version?: number;
   params?: Params;
@@ -86,6 +87,7 @@ const sessionSchema = z.object({
   copilotEnabled: z.boolean(),
   stravaEnabled: z.boolean(),
   stravaWebEnabled: z.boolean().default(false),
+  stravaWebTestTimeoutSeconds: z.int().min(30).max(600).default(150),
   logoutUrl: z.url().optional(),
   canViewAzureCredit: z.boolean().optional(),
   azureDefault: modelRef.optional(),
@@ -119,10 +121,10 @@ function invalidResponse(status: number) {
 
 async function request<T>(
   path: string,
-  { method = "GET", signal, params, body, version }: RequestOptions = {},
+  { method = "GET", signal, params, body, version, timeoutMs }: RequestOptions = {},
 ) {
   const multipart = body instanceof FormData;
-  const timeout = AbortSignal.timeout(multipart ? 120_000 : 30_000);
+  const timeout = AbortSignal.timeout(timeoutMs ?? (multipart ? 120_000 : 30_000));
   const headers = new Headers({ Accept: "application/json" });
   if (method !== "GET") headers.set("X-Agent-Automation", "1");
   if (version !== undefined) headers.set("If-Match", `"${version}"`);
@@ -298,8 +300,12 @@ export const api = {
   memory: resources<Memory, MemoryInput>("memory"),
   connections: {
     ...resources<Connection, ConnectionInput, { kind?: ConnectionKind }>("connections"),
-    test: (id: string, signal?: AbortSignal) =>
-      post<Connection>(`${item("connections", id)}/test`, undefined, signal),
+    test: (id: string, signal?: AbortSignal, serverTimeoutSeconds?: number) =>
+      request<Connection>(`${item("connections", id)}/test`, {
+        method: "POST",
+        signal,
+        timeoutMs: serverTimeoutSeconds === undefined ? undefined : (serverTimeoutSeconds + 10) * 1000,
+      }),
     disconnect: (id: string, signal?: AbortSignal) =>
       post<Connection>(`${item("connections", id)}/disconnect`, undefined, signal),
     models: (id: string, signal?: AbortSignal) =>

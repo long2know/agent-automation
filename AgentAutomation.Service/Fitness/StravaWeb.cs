@@ -6,6 +6,9 @@ namespace AgentAutomation;
 internal sealed partial class Fitness
 {
     private const string StravaTraining = StravaOrigin + "/athlete/training";
+    private static readonly Regex PasswordChoice = new(
+        @"^(?:Use (?:a |your )?password(?: instead)?|(?:Log in|Sign in) with (?:a |your )?password)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static AppError WebReauthorize(string message) => Authorization(message);
     private static AppError WebLayout() =>
         new(502, "strava_web_response", "Strava's website did not return the expected activity information");
@@ -47,7 +50,9 @@ internal sealed partial class Fitness
                 {
                     await emailInput.FillAsync(email).WaitAsync(ct);
                     await emailInput.PressAsync("Enter").WaitAsync(ct);
-                    var usePassword = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^(Use|Log in with|Sign in with) (a |your )?password$", RegexOptions.IgnoreCase) });
+                    var usePassword = page.GetByRole(AriaRole.Button, new() { NameRegex = PasswordChoice })
+                        .Or(page.GetByRole(AriaRole.Link, new() { NameRegex = PasswordChoice }))
+                        .Filter(new() { Visible = true }).First;
                     await passwordInput.Or(usePassword).First.WaitForAsync().WaitAsync(ct);
                     if (!IsWebLogin(page.Url)) throw WebLayout();
                     if (!await passwordInput.IsVisibleAsync().WaitAsync(ct)) await usePassword.ClickAsync().WaitAsync(ct);
@@ -90,10 +95,10 @@ internal sealed partial class Fitness
             "dgalywyr863hv.cloudfront.net" or "consent.cookiebot.com";
     }
 
-    private static Task<IBrowser> OpenStravaBrowserAsync(IPlaywright playwright) =>
+    private static Task<IBrowser> OpenStravaBrowserAsync(IPlaywright playwright, int timeoutSeconds) =>
         playwright.Chromium.LaunchAsync(new()
         {
-            Timeout = 10000,
+            Timeout = timeoutSeconds * 1000,
             // The browser does not need app settings or environment-provided provider credentials.
             Env = new Dictionary<string, string> { ["HOME"] = Path.GetTempPath(), ["LANG"] = "en_US.UTF-8" }
         });
@@ -101,7 +106,7 @@ internal sealed partial class Fitness
     internal static async Task ProbeStravaBrowserAsync()
     {
         using var playwright = await Playwright.CreateAsync();
-        await using var browser = await OpenStravaBrowserAsync(playwright);
+        await using var browser = await OpenStravaBrowserAsync(playwright, AppSettings.DefaultStravaBrowserLaunchTimeoutSeconds);
         await browser.NewPageAsync();
     }
 
@@ -112,7 +117,7 @@ internal sealed partial class Fitness
         try
         {
             using var playwright = await Playwright.CreateAsync().WaitAsync(ct);
-            await using var browser = await OpenStravaBrowserAsync(playwright).WaitAsync(ct);
+            await using var browser = await OpenStravaBrowserAsync(playwright, app.Config.StravaBrowserLaunchTimeoutSeconds).WaitAsync(ct);
             await using var context = await browser.NewContextAsync(new()
             {
                 Locale = "en-US",
@@ -120,7 +125,7 @@ internal sealed partial class Fitness
                 ServiceWorkers = ServiceWorkerPolicy.Block,
                 AcceptDownloads = false
             }).WaitAsync(ct);
-            context.SetDefaultTimeout(10000);
+            context.SetDefaultTimeout(app.Config.StravaWebNavigationTimeoutSeconds * 1000);
             await context.RouteAsync("**/*", route => WebResource(route.Request) ? route.ContinueAsync() : route.AbortAsync());
             var page = await context.NewPageAsync().WaitAsync(ct);
             var (athlete, signedIn) = await WebAuthenticateAsync(

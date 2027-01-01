@@ -1,5 +1,6 @@
 using Microsoft.Playwright;
 using System.Net.Http.Headers;
+using System.Text.Json;
 
 namespace AgentAutomation.Tests;
 
@@ -39,11 +40,20 @@ public sealed partial class FitnessTests
         Assert.Null(secrets);
     }
 
-    [Fact]
-    public async Task BrowserSignsInThenReusesSessionAndReadsOnlyOwnedActivities()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("button")]
+    [InlineData("link")]
+    public async Task BrowserSignsInThenReusesSessionAndReadsOnlyOwnedActivities(string? passwordChoice)
     {
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.LaunchAsync();
+        var choiceMarkup = passwordChoice switch
+        {
+            "button" => """<button type="button" id="password-choice">Use password instead</button>""",
+            "link" => """<a href="#password" id="password-choice">Use password instead</a>""",
+            _ => ""
+        };
         string state;
         var logins = 0;
         async Task Intercept(IRoute route)
@@ -53,20 +63,30 @@ public sealed partial class FitnessTests
             var html = path switch
             {
                 "/athlete/training" when !signedIn => """<script>location.replace('/login')</script>""",
-                "/login" => """
+                "/login" => $$"""
                     <form>
                       <input type="email" name="email" required>
-                      <button type="submit">Continue</button>
+                      <button type="submit">Log In</button>
                     </form>
                     <script>
                       document.querySelector('form').onsubmit = e => {
                         e.preventDefault();
                         if (e.target.email.value !== 'athlete@example.test') return;
-                        e.target.innerHTML = '<input type="password" name="password"><button>Sign in</button>';
-                        e.target.onsubmit = ev => {
-                          ev.preventDefault();
-                          if (ev.target.password.value !== 'synthetic password') return;
-                          fetch('/fixture/sign-in', {method:'POST'}).then(() => location.assign('/dashboard'));
+                        const choosePassword = () => {
+                          e.target.innerHTML = '<input type="password" name="password"><button>Log in</button>';
+                          e.target.onsubmit = ev => {
+                            ev.preventDefault();
+                            if (ev.target.password.value !== 'synthetic password') return;
+                            fetch('/fixture/sign-in', {method:'POST'}).then(() => location.assign('/dashboard'));
+                          };
+                        };
+                        const choice = {{JsonSerializer.Serialize(choiceMarkup)}};
+                        if (!choice) return choosePassword();
+                        e.target.innerHTML = '<h1>Switch to one-time codes</h1>' +
+                          '<button type="button">Email me a code</button>' + choice;
+                        document.getElementById('password-choice').onclick = event => {
+                          event.preventDefault();
+                          choosePassword();
                         };
                       };
                     </script>
@@ -114,6 +134,7 @@ public sealed partial class FitnessTests
 
         await using (var context = await browser.NewContextAsync())
         {
+            context.SetDefaultTimeout(5000);
             await context.RouteAsync("**/*", Intercept);
             var page = await context.NewPageAsync();
             Assert.Equal((LargeId, true),

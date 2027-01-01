@@ -213,7 +213,7 @@ interface Props {
 export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) {
   const ui = useUiStyles();
   const styles = useStyles();
-  const { stravaEnabled, stravaWebEnabled, copilotEnabled, user } = useSession();
+  const { stravaEnabled, stravaWebEnabled, stravaWebTestTimeoutSeconds, copilotEnabled, user } = useSession();
   const form = useForm({
     resolver: zodResolver(editorSchema(connection)),
     defaultValues: initialValues(kind, connection, stravaEnabled, stravaWebEnabled),
@@ -251,7 +251,7 @@ export function ConnectionEditor({ kind, connection, onClose, onSaved }: Props) 
     let testError: unknown;
     if (input.config.auth === "web" && testWeb) {
       try {
-        saved = await api.connections.test(saved.id, controller.signal);
+        saved = await api.connections.test(saved.id, controller.signal, stravaWebTestTimeoutSeconds);
       } catch (error) {
         testError = error;
       }

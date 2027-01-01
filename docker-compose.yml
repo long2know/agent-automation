@@ -45,6 +45,9 @@ services:
       AgentAutomation__Search__BraveMonthlyLimit: ${AGENT_AUTOMATION_BRAVE_MONTHLY_LIMIT:-1000}
       AgentAutomation__Strava__Enabled: "${AGENT_AUTOMATION_ALLOW_STRAVA_API:-false}"
       AgentAutomation__Strava__WebEnabled: "${AGENT_AUTOMATION_ALLOW_STRAVA_WEB:-false}"
+      AgentAutomation__Strava__BrowserLaunchTimeoutSeconds: "${AGENT_AUTOMATION_STRAVA_BROWSER_LAUNCH_TIMEOUT_SECONDS:-30}"
+      AgentAutomation__Strava__WebNavigationTimeoutSeconds: "${AGENT_AUTOMATION_STRAVA_WEB_NAVIGATION_TIMEOUT_SECONDS:-45}"
+      AgentAutomation__Strava__WebTestTimeoutSeconds: "${AGENT_AUTOMATION_STRAVA_WEB_TEST_TIMEOUT_SECONDS:-150}"
       AgentAutomation__Strava__ClientId: ${AGENT_AUTOMATION_STRAVA_CLIENT_ID:-}
       AgentAutomation__Strava__ClientSecret: ${AGENT_AUTOMATION_STRAVA_CLIENT_SECRET:-}
     ports:

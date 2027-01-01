@@ -189,8 +189,9 @@ internal sealed partial class Connections(App app) : IConnections
     private async Task<JsonObject> TestAsync(string ownerId, string id, CancellationToken ct)
     {
         var connection = await GetAsync(ownerId, id, ct: ct);
+        var stravaWeb = connection.Kind == "strava" && connection.Config.Str("auth") == "web";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        timeout.CancelAfter(TimeSpan.FromSeconds(stravaWeb ? app.Config.StravaWebTestTimeoutSeconds : 30));
         try
         {
             await app.Tools.TestAsync(connection, timeout.Token);
@@ -198,7 +199,8 @@ internal sealed partial class Connections(App app) : IConnections
         catch (Exception error) when (!ct.IsCancellationRequested)
         {
             await StatusAsync(connection, error is AppError { Code: "authorization_required" } ? "authorization" : "error", ct);
-            if (error is OperationCanceledException) throw new AppError(504, "timeout", "Operation timed out");
+            if (error is OperationCanceledException)
+                throw new AppError(504, "timeout", stravaWeb ? "The Strava website connection test timed out" : "Operation timed out");
             throw;
         }
         await StatusAsync(connection, "connected", ct);
