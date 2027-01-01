@@ -40,7 +40,8 @@ COPY --from=build /out/ ./
 COPY LICENSE THIRD_PARTY_NOTICES ./
 ENV ASPNETCORE_ENVIRONMENT=Production ASPNETCORE_HTTP_PORTS=3000 HOME=/tmp \
     DOTNET_EnableDiagnostics=0 COPILOT_TELEMETRY_DISABLED=true PLAYWRIGHT_BROWSERS_PATH=/browsers
-RUN install -d -o 1000 -g 1000 -m 0700 /app/.copilot-runtime /data
+RUN install -d -o 1000 -g 1000 -m 0700 /app/.copilot-runtime /data \
+    && chmod 0755 /app/.playwright/node/linux-x64/node
 USER 1000:1000
 RUN --network=none dotnet AgentAutomation.Service.dll --copilot-runtime-probe
 RUN --network=none dotnet AgentAutomation.Service.dll --strava-browser-probe
