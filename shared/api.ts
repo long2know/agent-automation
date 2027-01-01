@@ -27,6 +27,7 @@ export interface WorkerStatus {
   healthy: boolean;
 }
 export interface Dashboard {
+  version: string;
   active: number;
   running: number;
   succeeded: number;

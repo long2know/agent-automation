@@ -23,6 +23,117 @@ public sealed partial class AzureTests
         return call;
     }
 
+    private static async Task<JsonObject> Send(TestApp test, string path, JsonObject? body = null)
+    {
+        using var response = await test.SendAsync(body == null ? HttpMethod.Get : HttpMethod.Post, "/api" + path, body);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, text);
+        return JsonNode.Parse(text)!.AsObject();
+    }
+
+    [Fact]
+    public async Task BraveOnAFollowUpUsesPortableFunctionParametersButStillEnforcesTheLocalQueryRules()
+    {
+        const string model = "gpt-6.2-sol";
+        static HttpResponseMessage Call(string query) => Stream(Completed(new
+        {
+            type = "function_call",
+            call_id = "lookup",
+            name = ProviderHttp.WireName("search.brave"),
+            arguments = J.Object(new { query }).ToJsonString()
+        }));
+        var handler = new Handler(Stream(Completed(Message("Hello"))), Call(PublicQuery),
+            Json(new { web = new { results = new[] { new { url = "https://news.example.test/article", title = "News" } } } }),
+            Stream(Completed(Message("Answer"))), Call("not\npublic"));
+        var config = J.Object(new
+        {
+            endpoint = Origin,
+            auth = "key",
+            apiMode = "auto",
+            defaultModel = model,
+            deployments = new[] { new { id = model, tools = true } }
+        });
+        var settings = TestApp.Settings() with
+        {
+            Azure = new AzureOptions(config, ModelKey, ["authentik:alice"]),
+            Search = SearchSettings
+        };
+        await using var test = await TestApp.CreateAsync(settings, handler);
+        var agent = await Send(test, "/agents", J.Object(new
+        {
+            name = "Chat",
+            instructions = "Use public sources.",
+            tools = new[] { new { name = "search.brave", mode = "allow" } }
+        }));
+        var first = await Send(test, "/chat", J.Object(new { agentId = agent.Str("id"), prompt = "Private context", webSearch = "off" }));
+        Assert.True(await test.App.Scheduler.RunNextAsync("test", default));
+        Assert.Null(Assert.Single(handler.Requests).Json["tools"]);
+        var followUp = J.Object(new
+        {
+            agentId = agent.Str("id"),
+            conversationId = first.Str("conversationId"),
+            prompt = "What's new?",
+            webSearch = "brave"
+        });
+        var chat = await Send(test, "/chat", followUp);
+        Assert.True(await test.App.Scheduler.RunNextAsync("test", default));
+        var run = await Send(test, "/executions/" + chat.Str("executionId"));
+        Assert.True(run.Str("status") == "succeeded", run.Text("error"));
+        var offered = handler.Requests[1].Json;
+        Assert.Equal($"{Origin}/openai/v1/responses", handler.Requests[1].Target.AbsoluteUri);
+        Assert.Equal("Hello", offered.Arr("input")[1].Str("content"));
+        var parameters = Assert.Single(offered.Arr("tools")).Obj("parameters");
+        Assert.Equal("string", parameters.Obj("properties").Obj("query").Str("type"));
+        Assert.False(parameters.Obj("properties").Obj("query").ContainsKey("pattern"));
+        Assert.False(parameters.ContainsKey("$schema"));
+        Assert.Equal("query", Assert.Single(parameters.Strings("required")));
+        Assert.False(parameters.Bool("additionalProperties", true));
+        var search = handler.Requests[2];
+        Assert.Equal("api.search.brave.com", search.Target.Host);
+        Assert.Equal(BraveKey, search.Subscription);
+        Assert.DoesNotContain("Private", search.Target.Query);
+        Assert.Null(search.Key);
+        Assert.Contains("news.example.test/article", handler.Requests[3].Body);
+        Assert.Null(handler.Requests[3].Json["tools"]);
+        Assert.DoesNotContain(BraveKey, run.ToJsonString());
+
+        var invalid = await Send(test, "/chat", followUp);
+        Assert.True(await test.App.Scheduler.RunNextAsync("test", default));
+        Assert.Equal("failed", (await Send(test, "/executions/" + invalid.Str("executionId"))).Str("status"));
+        Assert.Single(handler.Requests, request => request.Subscription != null);
+    }
+
+    [Fact]
+    public async Task SearchAndModelRejectionsNameTheFailingServiceWithoutQuotingPrivateErrors()
+    {
+        var refusal = new { code = "invalid_function_parameters", message = "private input", param = "tools[0].parameters" };
+        var handler = new Handler(Json(new { error = refusal }, HttpStatusCode.BadRequest),
+            Stream(new { type = "response.failed", response = new { error = refusal, usage = Tokens } }),
+            Stream(new { error = new { type = "invalid_request_error", message = "private input", param = "tools[0].function" } }),
+            Json(new { error = "private input" }, HttpStatusCode.UnprocessableEntity));
+        await using var test = await TestApp.CreateAsync(TestApp.Settings() with { Search = SearchSettings }, handler);
+        var azure = Request("responses") with { Tools = [Tool()] };
+        var http = await Assert.ThrowsAsync<AppError>(() => test.App.Azure.GenerateAsync(azure, default));
+        Assert.Contains("HTTP 400", http.Message);
+        var stream = await Assert.ThrowsAsync<ModelFailure>(() => test.App.Azure.GenerateAsync(azure, default));
+        Assert.Equal(10, stream.Usage.Int("inputTokens"));
+        var chat = await Assert.ThrowsAsync<AppError>(() =>
+            test.App.Azure.GenerateAsync(Request("chat-completions") with { Tools = [Tool()] }, default));
+        foreach (var error in new AppError[] { http, stream, chat })
+        {
+            Assert.Contains("Azure OpenAI", error.Message);
+            Assert.Contains("tool", error.Message);
+            Assert.DoesNotContain("private input", error.Message);
+            Assert.False(error.Retryable);
+        }
+        var brave = await Assert.ThrowsAsync<AppError>(() =>
+            test.App.Search.ExecuteAsync(Context(test.App), SearchCall("brave"), null));
+        Assert.Contains("Brave Search", brave.Message);
+        Assert.Contains("HTTP 422", brave.Message);
+        Assert.DoesNotContain("private input", brave.Message);
+        Assert.False(brave.Retryable);
+    }
+
     [Fact]
     public async Task BraveCountsFailedAttemptsAcrossOwnersAndFiltersUnsafeOrDuplicateLinks()
     {
@@ -169,23 +280,16 @@ public sealed partial class AzureTests
         var config = Request("responses").Connection.Config.With(new { defaultModel = Deployment, auth = "key" });
         var settings = TestApp.Settings() with { Azure = new AzureOptions(config, ModelKey, ["authentik:alice"]) };
         await using var test = await TestApp.CreateAsync(settings, handler);
-        async Task<JsonObject> Send(string path, JsonObject? body = null)
-        {
-            using var response = await test.SendAsync(body == null ? HttpMethod.Get : HttpMethod.Post, "/api" + path, body);
-            var text = await response.Content.ReadAsStringAsync();
-            Assert.True(response.IsSuccessStatusCode, text);
-            return JsonNode.Parse(text)!.AsObject();
-        }
-        var connectionId = (await Send("/session")).Obj("azureDefault").Str("providerId");
-        var agent = await Send("/agents", J.Object(new
+        var connectionId = (await Send(test, "/session")).Obj("azureDefault").Str("providerId");
+        var agent = await Send(test, "/agents", J.Object(new
         {
             name = "Research",
             instructions = "Check public sources.",
             tools = new[] { new { name = "search.azure", mode = "allow", connectionId } }
         }));
-        var chat = await Send("/chat", J.Object(new { agentId = agent.Str("id"), prompt = "Private context", webSearch = "azure" }));
+        var chat = await Send(test, "/chat", J.Object(new { agentId = agent.Str("id"), prompt = "Private context", webSearch = "azure" }));
         Assert.True(await test.App.Scheduler.RunNextAsync("azure-test", default));
-        var run = await Send("/executions/" + chat.Str("executionId"));
+        var run = await Send(test, "/executions/" + chat.Str("executionId"));
         Assert.True(run.Str("status") == "succeeded", run.Text("error"));
         Assert.Equal(3, run.Arr("usage").Count);
         Assert.Equal(1, run.Arr("usage").Sum(item => item.Int("toolCalls")));

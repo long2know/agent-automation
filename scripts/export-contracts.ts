@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { z } from "zod";
+import packageInfo from "../package.json" with { type: "json" };
 import {
   activitySchema,
   agentSchema,
@@ -41,6 +42,7 @@ const schemas = {
     .omit({ session: true }),
 };
 await mkdir("dist/contracts", { recursive: true });
+await writeFile("dist/contracts/version.txt", packageInfo.version);
 await writeFile(
   "dist/contracts/schemas.json",
   JSON.stringify(

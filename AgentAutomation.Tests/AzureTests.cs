@@ -17,7 +17,7 @@ public sealed partial class AzureTests
     private static readonly string Alias = ProviderHttp.WireName("fitness.lookup");
     private static readonly object Tokens = new { input_tokens = 10, output_tokens = 5, input_tokens_details = new { cached_tokens = 4 } };
 
-    private sealed record Sent(Uri Target, string? Key, string? Bearer, string? Subscription, string Body)
+    private sealed record Sent(Uri Target, string? Key, string? Bearer, string? Subscription, string Body, string? ClientType)
     {
         public JsonObject Json => JsonNode.Parse(Body)!.AsObject();
     }
@@ -33,7 +33,8 @@ public sealed partial class AzureTests
             var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
             lock (queue)
             {
-                Requests.Add(new(request.RequestUri!, Header("api-key"), Header("Authorization"), Header("X-Subscription-Token"), body));
+                Requests.Add(new(request.RequestUri!, Header("api-key"), Header("Authorization"), Header("X-Subscription-Token"),
+                    body, Header("ClientType")));
                 return queue.Dequeue();
             }
         }
@@ -124,6 +125,37 @@ public sealed partial class AzureTests
         Assert.False(azure.UsesResponses(null, "gpt-6"));
         Assert.False(azure.UsesResponses("auto", "gpt-60"));
         Assert.False(azure.UsesResponses("chat-completions", "gpt-6"));
+    }
+
+    [Fact]
+    public void ChatToolSchemasKeepTheirFieldNamesWithoutSendingLocalValidationRules()
+    {
+        var tool = J.Object(new
+        {
+            name = "example.lookup",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    format = new { type = "string", @enum = new[] { "summary", "full" } },
+                    filters = new { type = "array", maxItems = 2, items = new { type = "string", pattern = "^[a-z]+$" } },
+                    limit = new { type = "integer", minimum = 1, maximum = 25, @default = 5 }
+                },
+                required = new[] { "format" },
+                additionalProperties = false
+            }
+        });
+        var original = tool.Obj("inputSchema").Copy();
+        var (body, _) = AzureRequests.Generate(Request() with { Tools = [tool] }, 100, responses: false);
+        var parameters = Assert.Single(body.Arr("tools")).Obj("function").Obj("parameters");
+        var fields = parameters.Obj("properties");
+        Assert.Equal(["summary", "full"], fields.Obj("format").Strings("enum"));
+        Assert.False(fields.Obj("filters").Obj("items").ContainsKey("pattern"));
+        Assert.False(fields.Obj("filters").ContainsKey("maxItems"));
+        Assert.False(fields.Obj("limit").ContainsKey("default"));
+        Assert.False(fields.Obj("limit").ContainsKey("maximum"));
+        Assert.True(JsonNode.DeepEquals(original, tool.Obj("inputSchema")));
     }
 
     [Fact]

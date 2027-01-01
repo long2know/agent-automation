@@ -4,7 +4,30 @@ namespace AgentAutomation;
 
 internal static class AzureRequests
 {
+    private static readonly string[] LocalValidationKeywords =
+    [
+        "$schema", "default", "pattern", "format", "minLength", "maxLength", "minimum", "maximum",
+        "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "propertyNames",
+        "minProperties", "maxProperties"
+    ];
+    private static readonly string[] SchemaChoices = ["anyOf", "oneOf", "allOf"];
+
     internal static bool ValidCallId(string id) => Regex.IsMatch(id, @"^[a-zA-Z0-9_.:-]{1,256}\z");
+
+    // Azure accepts a subset of JSON Schema. Strip validation-only keywords from the
+    // wire copy, never the manifest used to authorize and validate the actual call.
+    private static void PrepareParameters(JsonNode? node)
+    {
+        if (node is not JsonObject schema) return;
+        foreach (var key in LocalValidationKeywords) schema.Remove(key);
+        if (schema["properties"] is JsonObject properties)
+            foreach (var (_, property) in properties) PrepareParameters(property);
+        PrepareParameters(schema["items"]);
+        PrepareParameters(schema["additionalProperties"]);
+        foreach (var key in SchemaChoices)
+            if (schema[key] is JsonArray choices)
+                foreach (var choice in choices) PrepareParameters(choice);
+    }
 
     public static (JsonObject Body, Dictionary<string, string> Names) Generate(ModelRequest request, int limit,
         bool responses)
@@ -40,6 +63,7 @@ internal static class AzureRequests
             if (request.Tools.Count > 128 || !tool.Bool("agentAllowed", true) || !names.TryAdd(wire, name))
                 throw Invalid("Offer at most 128 distinct agent tools");
             var function = J.Object(new { name = wire, description = tool.Str("description"), parameters = tool.Obj("inputSchema") });
+            PrepareParameters(function["parameters"]);
             tools.Add(responses
                 ? function.With(new { type = "function", strict = false })
                 : J.Object(new { type = "function", function }));

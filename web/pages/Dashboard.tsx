@@ -1,4 +1,5 @@
 import {
+  Badge,
   Body1Strong,
   Button,
   Caption1,
@@ -232,6 +233,8 @@ export default function Dashboard() {
   const tabs = useId();
   const refetchInterval = live ? 5000 : false;
   const dashboard = useResource(["dashboard", timezone], api.dashboard, { refetchInterval });
+  const build = dashboard.data?.version;
+  const [version, revision] = build?.split("+", 2) ?? [];
   const active = usePage(
     ["executions", "running"],
     (params, signal) => api.executions.list({ ...params, status: "running" }, signal),
@@ -242,15 +245,23 @@ export default function Dashboard() {
     <Page
       title="Dashboard"
       description={
-        <>
-          {timezone}
-          {dashboard.dataUpdatedAt > 0 && (
-            <>
-              {" "}
-              · Updated <Time value={new Date(dashboard.dataUpdatedAt).toISOString()} />
-            </>
+        <div className={ui.row}>
+          {version && (
+            <Badge appearance="outline" color="informative" title={`Agent Automation ${build}`}>
+              v{version}
+              {revision && ` · ${revision.slice(0, 7)}`}
+            </Badge>
           )}
-        </>
+          <span>
+            {timezone}
+            {dashboard.dataUpdatedAt > 0 && (
+              <>
+                {" "}
+                · Updated <Time value={new Date(dashboard.dataUpdatedAt).toISOString()} />
+              </>
+            )}
+          </span>
+        </div>
       }
       actions={
         <>

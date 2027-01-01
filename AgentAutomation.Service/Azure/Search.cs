@@ -161,7 +161,20 @@ internal sealed class Search(App app) : ISearch
         try
         {
             using var response = await app.SendAsync(request, deadline.Token);
-            AzureProvider.CheckStatus(response);
+            try { AzureProvider.CheckStatus(response); }
+            catch (AppError error)
+            {
+                var service = brave ? "Brave Search" : "SearXNG";
+                var hint = error.Code switch
+                {
+                    "authorization_required" when brave => " Check the Brave API key and Web Search plan access.",
+                    "quota" or "rate_limited" => " Check the search quota and request limits.",
+                    "unsupported" when brave => " Check the query and Brave Web Search plan access.",
+                    _ => ""
+                };
+                throw new AppError(error.Status, error.Code,
+                    $"{service} rejected the search request (HTTP {(int)response.StatusCode}).{hint}", error.RetryAfter, retryable: false);
+            }
             var document = await ProviderHttp.ReadJsonAsync(response, deadline.Token, 1024 * 1024);
             var group = brave ? document["web"] as JsonObject : document;
             if (group?["results"] is not JsonArray { Count: <= 1000 } items)

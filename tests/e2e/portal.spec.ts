@@ -376,6 +376,9 @@ test("desktop navigation, keyboard search and persisted theme and time zone", as
   await page.goto(portal);
   await expect(page).toHaveTitle(/Dashboard/);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  const build = page.getByTitle(/^Agent Automation \d+\.\d+\.\d+/);
+  await expect(build).toBeVisible();
+  await expect(build).toHaveText(/^v\d+\.\d+\.\d+( · [a-f0-9]{7})?$/);
   await expect(page.getByRole("button", { name: "Settings for Example Member" })).toBeVisible();
   await page.screenshot({ path: info.outputPath("dashboard.png") });
   await page.getByRole("button", { name: "Collapse navigation" }).click();

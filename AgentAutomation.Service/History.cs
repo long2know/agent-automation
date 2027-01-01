@@ -1,8 +1,13 @@
+using System.Reflection;
+
 namespace AgentAutomation;
 
 internal sealed class History(App app) : IRoutes
 {
     private const int Batch = 500;
+    private static readonly string Version = typeof(History).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        ?? throw new InvalidOperationException("Missing application version");
     private const string Columns = """
         id,owner_id AS "ownerId",automation_id AS "automationId",conversation_id AS "conversationId",
         name,status,source,dry_run AS "dryRun",attempt,created_at AS "createdAt",updated_at AS "updatedAt",
@@ -152,6 +157,7 @@ internal sealed class History(App app) : IRoutes
               (SELECT {cost} FROM usage_records WHERE owner_id=$1 AND created_at>=$2) AS cost
             FROM executions WHERE owner_id=$1
             """, [owner, Midnight(today)], ct) ?? throw NotFound();
+        result["version"] = Version;
         result["recent"] = J.Array(await app.Db.QueryAsync($"""
             SELECT {Columns} FROM executions WHERE owner_id=$1 ORDER BY (status='running') DESC,created_at DESC LIMIT 10
             """, [owner], ct));

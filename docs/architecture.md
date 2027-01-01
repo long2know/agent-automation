@@ -32,9 +32,7 @@ and the supplied specification, not a probe of the deployed service. Strava's
 an original recording download. The opt-in website connection uses an isolated
 Chromium context and the connection vault, verifies athlete identity and stages
 originals through the same durable path as user-supplied exports. It is
-restricted to deterministic execution. The optional OAuth
-path requires operator authorization under the [Strava API policy](https://www.strava.com/legal/api_policy);
-leave it disabled if your intended storage, processing or transfer is not permitted.
+restricted to deterministic execution.
 
 ## Boundaries
 
@@ -88,7 +86,7 @@ explicit grants and admin routes.
 | --- | --- |
 | `GET /session`, `PUT /settings` | `Session`; submit `Settings` and receive `User` |
 | `GET /azure/credit` | Subscription-wide monthly USD `AzureCredit` estimate, configured viewer only |
-| `GET /dashboard`, `GET /search?q=` | `Dashboard`, `SearchHit[]` |
+| `GET /dashboard`, `GET /search?q=` | `Dashboard` (including the running service's `version`), `SearchHit[]` |
 | `GET /admin/users`, `PUT /admin/users/:id` | `Page<ManagedUser>`, `{enabled}` to `ManagedUser` (no private settings) |
 | `GET/PUT /admin/settings`, `GET /admin/audit` | `Platform`, `Page<Audit>` |
 | `/connections` | CRUD `ConnectionInput` to `Connection`; `?kind=` filters; credentials write-only |

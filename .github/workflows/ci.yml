@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build --tag agent-automation:smoke .
+      - run: docker build --build-arg "REVISION=$GITHUB_SHA" --tag agent-automation:smoke .
       - name: Verify the single container, worker, subpath and durable SQLite file
         shell: bash
         run: |
@@ -89,6 +89,8 @@ jobs:
             test -s "$DOCKER_DATA/agent-automation/data/agent-automation.sqlite"
           }
           start_stack
+          curl -fsS --max-time 10 -H 'X-Authentik-Uid: synthetic-smoke' -H 'Host: portal.example.test' \
+            "$app/api/dashboard" | jq -e --arg build "$(jq -er .version package.json)+$GITHUB_SHA" '.version == $build'
           docker compose exec -T agent-automation dotnet AgentAutomation.Service.dll --copilot-runtime-probe
           docker compose exec -T agent-automation dotnet AgentAutomation.Service.dll --strava-browser-probe
           run_id=$(curl -fsS --max-time 10 "$app/api/tools/run" \

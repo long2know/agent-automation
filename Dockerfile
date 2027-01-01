@@ -19,9 +19,10 @@ COPY AgentAutomation.Service/ AgentAutomation.Service/
 COPY migrations/ ./migrations/
 COPY --from=client /src/dist/contracts/ ./dist/contracts/
 COPY --from=client /src/dist/web/ ./dist/web/
+ARG REVISION
 # Keep the SDK's native runtime aliases without storing two copies of the same library.
 RUN dotnet publish AgentAutomation.Service -c Release -r linux-x64 --self-contained false --no-restore \
-    -o /out -p:UseAppHost=false -p:CreateHardLinksForPublishFilesIfPossible=true \
+    -o /out -p:SourceRevisionId="$REVISION" -p:UseAppHost=false -p:CreateHardLinksForPublishFilesIfPossible=true \
     && test -s /out/wwwroot/index.html && test -s /out/contracts/schemas.json \
     && test -s /out/Licenses/GitHub.Copilot.Runtime-LICENSE.md \
     && mkdir /out/Licenses/NuGet && cd /packages \

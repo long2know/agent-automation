@@ -118,8 +118,9 @@ and API version supporting `stream_options.include_usage` and `max_completion_to
 Output is capped at the smaller of
 the remaining request budget and the configured deployment maximum.
 
-Tools use function schemas and stable wire names. Provider replies are proposals only;
-the agent runtime checks arguments, grants and approvals before dispatch. Structured output
+Tools use function schemas and stable wire names. The Azure adapter omits unsupported
+validation keywords from function definitions sent to the model. The agent runtime
+checks the original schema, grants and approvals before dispatch. Structured output
 uses strict JSON Schema, not a prompt-only substitute. Use Azure's supported schema subset
 (object root, required properties, `additionalProperties: false`); the runtime validates
 the result locally. Set both `inputCostPerMillion` and `outputCostPerMillion` for a simple
@@ -139,6 +140,9 @@ on that subscription. Do not use the OpenAI key. Only the viewer sees the
 credit ring or can call `/api/azure/credit`, including when a result is cached.
 The estimate subtracts subscription-wide billing-month-to-date pre-tax USD costs
 from the allowance. Data can lag; successful estimates are cached for an hour.
+If Cost Management throttles requests, the indicator shows when to retry in UTC.
+The service waits at least five minutes or the longest retry delay Azure reports,
+whichever is longer. This limit is independent of model usage.
 Missing or non-USD data is reported as unavailable, not zero. This is not an
 OpenAI-only cost, a live credit balance or a spending limit.
 
@@ -151,6 +155,10 @@ search off. An agent step can restrict search to
 one provider or turn it off. With no override, granted providers are considered
 in order: Brave, SearXNG, Azure Web IQ. Only one is selected; failure or quota
 exhaustion does not authorize a switch. The agent can decide not to search.
+
+If a chat fails, **View execution** shows whether the search tool ran.
+An Azure tool-definition rejection occurs before the search request. A Brave
+or SearXNG rejection identifies the search service and its HTTP status.
 
 - `search.brave`: set `AGENT_AUTOMATION_BRAVE_API_KEY`. The shared
   `AGENT_AUTOMATION_BRAVE_MONTHLY_LIMIT` defaults to 1,000 attempts per UTC

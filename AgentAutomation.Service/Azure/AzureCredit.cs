@@ -29,15 +29,23 @@ internal sealed partial class AzureProvider
             if (creditLookup == null || app.Now >= creditExpires)
             {
                 creditExpires = DateTimeOffset.MaxValue;
-                creditLookup = RefreshAsync(app.Now);
+                creditLookup = RefreshAsync();
             }
             lookup = creditLookup;
         }
         // A closed tab must not cancel a subscription lookup shared by other tabs.
-        return await lookup.WaitAsync(ct);
+        try { return await lookup.WaitAsync(ct); }
+        catch (AppError error) when (error.Status == 429)
+        {
+            // A cached rejection must not restart the original Retry-After delay on every click.
+            DateTimeOffset until;
+            lock (creditLock) until = creditLookup == lookup ? creditExpires : app.Now;
+            var remaining = (int)Math.Clamp(Math.Ceiling((until - app.Now).TotalSeconds), 1, int.MaxValue);
+            throw new AppError(429, error.Code, $"Azure Cost Management rate limit reached. Retry after {until:u}.", remaining);
+        }
     }
 
-    private async Task<JsonObject> RefreshAsync(DateTimeOffset started)
+    private async Task<JsonObject> RefreshAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12), app.Clock);
         var ttl = TimeSpan.FromMinutes(5);
@@ -56,7 +64,7 @@ internal sealed partial class AzureProvider
         }
         finally
         {
-            lock (creditLock) creditExpires = started + ttl;
+            lock (creditLock) creditExpires = app.Now + ttl;
         }
     }
 
@@ -86,10 +94,12 @@ internal sealed partial class AzureProvider
             Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
         };
         request.Headers.Authorization = token;
+        request.Headers.Add("ClientType", "AgentAutomation");
         ct.ThrowIfCancellationRequested();
         using var response = await app.SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NoContent) throw NoCosts();
-        if (response.StatusCode == HttpStatusCode.TooManyRequests) CheckStatus(response);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            throw new AppError(429, "rate_limited", "Azure Cost Management rate limit reached", RetrySeconds(response, app.Now));
         if (response.StatusCode != HttpStatusCode.OK)
             throw CreditUnavailable($"Azure Cost Management rejected the request (HTTP {(int)response.StatusCode})");
         var usedUsd = TotalUsd(await ProviderHttp.ReadJsonAsync(response, ct, 64 * 1024));

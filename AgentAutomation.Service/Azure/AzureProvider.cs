@@ -150,7 +150,7 @@ internal sealed partial class AzureProvider(App app) : IAzure
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         await AuthenticateAsync(request, connection, ct);
         using var response = await app.SendAsync(request, ct);
-        CheckStatus(response);
+        await CheckModelStatusAsync(response, ct);
         var stream = new AzureStream(response, ct);
         JsonObject Meter(int calls) => stream.Usage(connection.Id, model, calls, app.Clock.GetElapsedTime(started));
         try
@@ -175,27 +175,86 @@ internal sealed partial class AzureProvider(App app) : IAzure
         }
     }
 
+    private static async Task CheckModelStatusAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try { CheckStatus(response); }
+        catch (AppError error) when (error.Code == "unsupported")
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(2));
+            JsonObject? body;
+            try
+            {
+                var bytes = await ProviderHttp.ReadBytesAsync(response, deadline.Token, 16 * 1024);
+                body = JsonNode.Parse(bytes, documentOptions: new() { MaxDepth = 16, AllowDuplicateProperties = false }) as JsonObject;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException or
+                OperationCanceledException or AppError { Code: "provider_response" })
+            {
+                ct.ThrowIfCancellationRequested();
+                throw Rejection(null, (int)response.StatusCode);
+            }
+            throw Rejection(body?["error"] as JsonObject ?? body, (int)response.StatusCode);
+        }
+    }
+
+    // Never forward the provider's message, which can echo prompts, tool arguments or credentials.
+    internal static AppError Rejection(JsonObject? error, int? status = null)
+    {
+        var code = (error?["code"] ?? error?["type"])?.ToString().ToLowerInvariant();
+        var parameter = error?["param"]?.ToString();
+        var hint = code switch
+        {
+            "invalid_function_parameters" => "Azure could not validate the tool's input schema.",
+            "deploymentnotfound" or "model_not_found" => "Check the deployment name and Azure endpoint.",
+            "context_length_exceeded" => "The conversation exceeds the model's context limit.",
+            "content_filter" or "content_policy_violation" => "Azure's content filter declined the request.",
+            "invalid_json_schema" => "Check the structured output schema.",
+            _ when parameter is "tools" or "tool_choice" or "parallel_tool_calls" ||
+                parameter?.StartsWith("tools[", StringComparison.Ordinal) == true ||
+                parameter?.StartsWith("tools.", StringComparison.Ordinal) == true =>
+                "Check the tool definition and the deployment's function calling support.",
+            _ => "Check the deployment and its supported capabilities."
+        };
+        var detail = status == null ? "" : $" (HTTP {status})";
+        return Unsupported($"Azure OpenAI rejected the request{detail}. {hint}");
+    }
+
+    private static int RetrySeconds(HttpResponseMessage response, DateTimeOffset now)
+    {
+        // Multiple Azure quotas can be exhausted at once. Respect the longest delay.
+        var seconds = response.Headers.RetryAfter?.Delta?.TotalSeconds ??
+            (response.Headers.RetryAfter?.Date - now)?.TotalSeconds ?? 0;
+        foreach (var (name, values) in response.Headers.NonValidated)
+        {
+            const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+            var milliseconds = name.Equals("retry-after-ms", comparison) || name.Equals("x-ms-retry-after-ms", comparison);
+            if (!milliseconds && !name.Equals("Retry-After", comparison) &&
+                !name.Equals("x-ms-ratelimit-microsoft.consumption-retry-after", comparison) &&
+                !(name.StartsWith("x-ms-ratelimit-microsoft.costmanagement-", comparison) && name.EndsWith("-retry-after", comparison)))
+                continue;
+            foreach (var value in values)
+                if (double.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var delay) && double.IsFinite(delay))
+                    seconds = Math.Max(seconds, milliseconds ? delay / 1000 : delay);
+        }
+        return (int)Math.Clamp(Math.Ceiling(seconds), 0, int.MaxValue);
+    }
+
     internal static void CheckStatus(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode) return;
-        // Azure also reports a delay in milliseconds, sometimes alongside Retry-After.
         var now = DateTimeOffset.UtcNow;
-        var seconds = response.Headers.RetryAfter?.Delta?.TotalSeconds ??
-            (response.Headers.RetryAfter?.Date - now)?.TotalSeconds ?? 0;
-        foreach (var header in new[] { "retry-after-ms", "x-ms-retry-after-ms", "retry-after" })
-            if (response.Headers.TryGetValues(header, out var values) && double.TryParse(values.FirstOrDefault(),
-                NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var delay) && double.IsFinite(delay))
-                seconds = Math.Max(seconds, header == "retry-after" ? delay : delay / 1000);
+        var seconds = RetrySeconds(response, now);
         if (response.Headers.TryGetValues("x-ratelimit-remaining", out var remaining) && remaining.FirstOrDefault() == "0")
         {
             if (response.Headers.TryGetValues("x-ratelimit-reset", out var reset) &&
                 long.TryParse(reset.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var timestamp))
-                seconds = Math.Max(seconds, timestamp - now.ToUnixTimeSeconds());
+                seconds = (int)Math.Clamp(timestamp - now.ToUnixTimeSeconds(), seconds, int.MaxValue);
             if (response.StatusCode == System.Net.HttpStatusCode.Forbidden && seconds <= 0)
                 throw new AppError(429, "rate_limited", "Provider rate limit reached");
         }
         if (seconds > 0)
-            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(Math.Min(int.MaxValue, Math.Ceiling(seconds))));
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
         ProviderHttp.Check(response);
     }
 }

@@ -44,8 +44,10 @@ internal sealed partial class AzureStream
                 }
                 var frame = Object(JsonNode.Parse(item.Data));
                 Report(frame["usage"], chat: true);
+                if (item.EventType == "error" || frame["error"] != null)
+                    throw StreamError(frame["error"] ?? frame);
                 var choices = Items(frame["choices"]);
-                if (item.EventType == "error" || frame["error"] != null || choices.Count > 1) throw BadResponse();
+                if (choices.Count > 1) throw BadResponse();
                 if (choices.Count == 0 || rejection != null) continue;
                 var choice = Object(choices[0]);
                 if (choice.ContainsKey("index") && Index(choice, "index") != 0) throw BadResponse();

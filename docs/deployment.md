@@ -43,9 +43,13 @@ e.g. `AGENT_AUTOMATION_BASE_URL=https://portal.example.com/agent-automation`.
 Recreate the container after changing the path; no image rebuild is needed.
 
 The service pulls `ghcr.io/long2know/agent-automation:latest` on start.
+The badge beneath **Dashboard** shows the running version from `package.json`
+and the short Git revision. Hover over the badge for the full build identifier.
 To pin a release set `AGENT_AUTOMATION_PRODUCTION_IMAGE` to the digest
-reference. To use a local build, run `docker build -t agent-automation:local .`
+reference. To use a local build with a revision, run
+`docker build --build-arg REVISION="$(git rev-parse HEAD)" -t agent-automation:local .`
 and set the image to `agent-automation:local` and `AGENT_AUTOMATION_PULL_POLICY=never`.
+Without a revision, the badge shows just the version.
 
 Configure [the proxy](#authentik-and-nginx) before starting. The mapping
 `${AGENT_AUTOMATION_HOST_PORT:-8931}:3000` publishes on **all host interfaces**.
@@ -188,8 +192,7 @@ Keep this route behind the same Authentik login as the portal.
 
 For the single-container Compose file, set these values in the private `.env`
 and recreate the service. Use the registered app's client ID and secret,
-**not** an athlete's password, access token or refresh token. Enable this only
-for uses permitted by [Strava's API agreement](https://www.strava.com/legal/api_policy).
+**not** an athlete's password, access token or refresh token.
 
 ```dotenv
 AGENT_AUTOMATION_ALLOW_STRAVA_API=true

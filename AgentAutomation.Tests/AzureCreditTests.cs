@@ -35,6 +35,7 @@ public sealed partial class AzureTests
             query.Target.AbsoluteUri);
         Assert.Equal("Bearer " + Token, query.Bearer);
         Assert.Null(query.Key);
+        Assert.Equal("AgentAutomation", query.ClientType);
         Assert.Equal("BillingMonthToDate", query.Json.Str("timeframe"));
         Assert.Equal("PreTaxCost", query.Json.Obj("dataset").Obj("aggregation").Obj("totalCost").Str("name"));
         Assert.Equal(HttpStatusCode.NotFound, (await Get("bob")).StatusCode);
@@ -46,6 +47,32 @@ public sealed partial class AzureTests
         Assert.Equal(0, refreshed.Int("remainingUsd"));
         var owner = await test.App.Db.OneAsync("UPDATE users SET enabled=false WHERE uid='alice' RETURNING id");
         Assert.False(await test.App.Azure.CanViewCreditAsync(owner.Str("id"), default));
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task CreditUsesTheLongestCostManagementDelayAndReportsOnlyTheRemainingWait()
+    {
+        var clock = new Clock();
+        var limited = Json(new { message = "private" }, HttpStatusCode.TooManyRequests);
+        limited.Headers.Add("Retry-After", "60");
+        limited.Headers.Add("x-ms-ratelimit-microsoft.consumption-retry-after", "360");
+        limited.Headers.Add("x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "720");
+        limited.Headers.Add("x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after", "480");
+        var handler = new Handler(Grant(), limited, Grant(), Costs(["Currency", "Cost"], [["USD", 20]]));
+        await using var test = await TestApp.CreateAsync(TestApp.Settings() with { AzureCredit = Billing }, handler, clock);
+        Task<HttpResponseMessage> Get() => test.SendAsync(HttpMethod.Get, "/api/azure/credit");
+        using var initial = await Get();
+        Assert.Equal(HttpStatusCode.TooManyRequests, initial.StatusCode);
+        Assert.Equal(TimeSpan.FromMinutes(12), initial.Headers.RetryAfter?.Delta);
+        Assert.Contains("Azure Cost Management", await initial.Content.ReadAsStringAsync());
+        clock.Now = clock.Now.AddMinutes(11);
+        using var cached = await Get();
+        Assert.Equal(TimeSpan.FromMinutes(1), cached.Headers.RetryAfter?.Delta);
+        Assert.Equal(2, handler.Requests.Count);
+        clock.Now = clock.Now.AddMinutes(1);
+        using var refreshed = await Get();
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
         Assert.Equal(4, handler.Requests.Count);
     }
 

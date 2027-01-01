@@ -26,7 +26,7 @@ internal sealed partial class AzureStream
     private static AppError StreamError(JsonNode? error)
     {
         // Upstream messages may quote private prompts, tool arguments or credentials.
-        var code = error is JsonObject obj ? obj.Text("code")?.ToLowerInvariant() : null;
+        var code = error is JsonObject obj ? (obj["code"] ?? obj["type"])?.ToString().ToLowerInvariant() : null;
         return code switch
         {
             "rate_limit_exceeded" => new AppError(429, "rate_limited", "Provider rate limit reached"),
@@ -34,7 +34,9 @@ internal sealed partial class AzureStream
             "invalid_api_key" or "unauthorized" => Authorization("Provider access denied. Check your connection and model access"),
             "server_error" => new AppError(503, "provider_unavailable", "Provider unavailable"),
             "context_length_exceeded" or "invalid_request_error" or "invalid_prompt" or "content_filter" or
-                "deploymentnotfound" or "model_not_found" => Unsupported("Provider rejected the request. Check the selected model and capabilities"),
+                "content_policy_violation" or "invalid_function_parameters" or "invalid_json_schema" or
+                "unsupported_parameter" or "unsupported_value" or "deploymentnotfound" or "model_not_found" =>
+                AzureProvider.Rejection(error as JsonObject),
             _ => BadResponse()
         };
     }
