@@ -44,6 +44,7 @@ public sealed partial class FitnessTests
     [InlineData(null)]
     [InlineData("button")]
     [InlineData("link")]
+    [InlineData("text")]
     public async Task BrowserSignsInThenReusesSessionAndReadsOnlyOwnedActivities(string? passwordChoice)
     {
         using var playwright = await Playwright.CreateAsync();
@@ -52,6 +53,7 @@ public sealed partial class FitnessTests
         {
             "button" => """<button type="button" id="password-choice">Use password instead</button>""",
             "link" => """<a href="#password" id="password-choice">Use password instead</a>""",
+            "text" => """<span id="password-choice">Use password instead</span>""",
             _ => ""
         };
         string state;
@@ -73,11 +75,12 @@ public sealed partial class FitnessTests
                         e.preventDefault();
                         if (e.target.email.value !== 'athlete@example.test') return;
                         const choosePassword = () => {
-                          e.target.innerHTML = '<input type="password" name="password"><button>Log in</button>';
-                          e.target.onsubmit = ev => {
+                          e.target.innerHTML = '<input type="password" name="password"><button type="button">Log in</button>';
+                          const form = e.target;
+                          form.querySelector('button').onclick = ev => {
                             ev.preventDefault();
-                            if (ev.target.password.value !== 'synthetic password') return;
-                            fetch('/fixture/sign-in', {method:'POST'}).then(() => location.assign('/dashboard'));
+                            if (form.password.value !== 'synthetic password') return;
+                            fetch('/fixture/sign-in', {method:'POST'}).then(() => location.assign('/athlete/home'));
                           };
                         };
                         const choice = {{JsonSerializer.Serialize(choiceMarkup)}};
@@ -92,7 +95,7 @@ public sealed partial class FitnessTests
                     </script>
                     """,
                 "/fixture/sign-in" => "",
-                "/dashboard" => "<h1>Dashboard</h1>",
+                "/athlete/home" => "<h1>Dashboard</h1>",
                 "/athlete/training" => $$"""
                     <script>window.currentAthlete = { id: '{{LargeId}}' };</script>
                     <table><tbody><tr class="training-activity-row">
@@ -161,6 +164,45 @@ public sealed partial class FitnessTests
         Assert.True(exportable);
         var unrelated = await Assert.ThrowsAsync<AppError>(() => Fitness.WebActivityAsync(details, LargeId, "1002", default));
         Assert.Equal("not_found", unrelated.Code);
+    }
+
+    [Theory]
+    [InlineData(false, "find the password form")]
+    [InlineData(true, "requires a one-time code")]
+    public async Task BrowserDistinguishesAMissingPasswordChoiceFromRequiredVerification(bool codeRequired, string message)
+    {
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync();
+        await using var context = await browser.NewContextAsync();
+        context.SetDefaultTimeout(3000);
+        var next = codeRequired ? """<input autocomplete="one-time-code" aria-label="One-time code">"""
+            : "<p>No recognized sign-in controls</p>";
+        await context.RouteAsync("https://www.strava.com/**", route =>
+        {
+            var path = new Uri(route.Request.Url).AbsolutePath;
+            return route.FulfillAsync(new()
+            {
+                ContentType = "text/html",
+                Body = path == "/athlete/training" ? """<script>location.replace('/login')</script>""" : $$"""
+                    <form>
+                      <input type="email" name="email" required>
+                      <button type="submit">Log In</button>
+                    </form>
+                    <script>
+                      document.querySelector('form').onsubmit = e => {
+                        e.preventDefault();
+                        e.target.innerHTML = {{JsonSerializer.Serialize(next)}};
+                      };
+                    </script>
+                    """
+            });
+        });
+        var page = await context.NewPageAsync();
+        var error = await Assert.ThrowsAsync<AppError>(() =>
+            Fitness.WebAuthenticateAsync(page, "athlete@example.test", "synthetic password", default));
+        Assert.Equal("authorization_required", error.Code);
+        Assert.Contains(message, error.Message);
+        Assert.DoesNotContain("synthetic password", error.Message);
     }
 
     [Fact]

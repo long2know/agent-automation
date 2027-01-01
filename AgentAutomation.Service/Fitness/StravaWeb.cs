@@ -9,6 +9,7 @@ internal sealed partial class Fitness
     private static readonly Regex PasswordChoice = new(
         @"^(?:Use (?:a |your )?password(?: instead)?|(?:Log in|Sign in) with (?:a |your )?password)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex LogInButton = new(@"^Log in$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static AppError WebReauthorize(string message) => Authorization(message);
     private static AppError WebLayout() =>
         new(502, "strava_web_response", "Strava's website did not return the expected activity information");
@@ -24,8 +25,22 @@ internal sealed partial class Fitness
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.GetLeftPart(UriPartial.Authority) == StravaOrigin &&
         uri.AbsolutePath == path;
 
+    private static bool IsStravaUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.GetLeftPart(UriPartial.Authority) == StravaOrigin;
+
     private static bool IsWebLogin(string url) =>
-        StravaPage(url, "/login") || StravaPage(url, "/login/") || StravaPage(url, "/session");
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.GetLeftPart(UriPartial.Authority) == StravaOrigin &&
+        uri.AbsolutePath.Split('/', 3) is [_, "login" or "session", ..];
+
+    private static async Task ClickLoginAsync(IPage page, ILocator input, CancellationToken ct)
+    {
+        var submit = input.Locator("xpath=ancestor::form[1]")
+            .Locator("button[type=submit]:visible, input[type=submit]:visible, button:not([type]):visible").First;
+        if (await submit.CountAsync().WaitAsync(ct) == 0)
+            submit = page.GetByRole(AriaRole.Button, new() { NameRegex = LogInButton })
+                .Filter(new() { Visible = true }).First;
+        await submit.ClickAsync().WaitAsync(ct);
+    }
 
     private static void CheckWebResponse(int? status, bool activity = false)
     {
@@ -42,6 +57,8 @@ internal sealed partial class Fitness
         var signedIn = IsWebLogin(page.Url);
         if (signedIn)
         {
+            var step = "find the email field";
+            var codeInput = page.Locator("input[autocomplete=one-time-code]:visible").First;
             try
             {
                 var emailInput = page.Locator("input[type=email][name=email]:visible").First;
@@ -49,24 +66,42 @@ internal sealed partial class Fitness
                 if (!await passwordInput.IsVisibleAsync().WaitAsync(ct))
                 {
                     await emailInput.FillAsync(email).WaitAsync(ct);
-                    await emailInput.PressAsync("Enter").WaitAsync(ct);
-                    var usePassword = page.GetByRole(AriaRole.Button, new() { NameRegex = PasswordChoice })
-                        .Or(page.GetByRole(AriaRole.Link, new() { NameRegex = PasswordChoice }))
-                        .Filter(new() { Visible = true }).First;
-                    await passwordInput.Or(usePassword).First.WaitForAsync().WaitAsync(ct);
+                    step = "submit the email form";
+                    await ClickLoginAsync(page, emailInput, ct);
+                    var usePassword = page.GetByText(PasswordChoice).Filter(new() { Visible = true }).First;
+                    step = "find the password form or the Use password instead option";
+                    await passwordInput.Or(usePassword).Or(codeInput).First.WaitForAsync().WaitAsync(ct);
                     if (!IsWebLogin(page.Url)) throw WebLayout();
-                    if (!await passwordInput.IsVisibleAsync().WaitAsync(ct)) await usePassword.ClickAsync().WaitAsync(ct);
+                    if (!await passwordInput.IsVisibleAsync().WaitAsync(ct))
+                    {
+                        if (!await usePassword.IsVisibleAsync().WaitAsync(ct) &&
+                            await codeInput.IsVisibleAsync().WaitAsync(ct))
+                            throw WebReauthorize("Strava requires a one-time code and did not offer password sign-in");
+                        step = "select Use password instead";
+                        await usePassword.ClickAsync().WaitAsync(ct);
+                    }
                 }
                 if (!IsWebLogin(page.Url)) throw WebLayout();
+                step = "fill the password form";
                 if (await emailInput.IsVisibleAsync().WaitAsync(ct)) await emailInput.FillAsync(email).WaitAsync(ct);
                 await passwordInput.FillAsync(password).WaitAsync(ct);
-                await passwordInput.PressAsync("Enter").WaitAsync(ct);
-                await page.WaitForURLAsync(url => StravaPage(url, "/dashboard") || StravaPage(url, "/athlete/training"),
+                step = "submit the password form";
+                await ClickLoginAsync(page, passwordInput, ct);
+                step = "confirm sign-in after submitting the password form";
+                await page.WaitForURLAsync(url => IsStravaUrl(url) && !IsWebLogin(url),
                     new() { WaitUntil = WaitUntilState.DOMContentLoaded }).WaitAsync(ct);
             }
             catch (TimeoutException)
             {
-                throw WebReauthorize("Strava did not accept password sign-in or requires additional verification");
+                ct.ThrowIfCancellationRequested();
+                if (IsWebLogin(page.Url) && await codeInput.IsVisibleAsync().WaitAsync(ct))
+                    throw WebReauthorize("Strava requires a one-time code to complete sign-in");
+                throw WebReauthorize($"The Strava browser could not {step} before the timeout");
+            }
+            catch (PlaywrightException)
+            {
+                ct.ThrowIfCancellationRequested();
+                throw new AppError(503, "unavailable", $"The Strava browser could not {step}");
             }
             if (!StravaPage(page.Url, "/athlete/training"))
                 response = await page.GotoAsync(StravaTraining, new() { WaitUntil = WaitUntilState.DOMContentLoaded }).WaitAsync(ct);
