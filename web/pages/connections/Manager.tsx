@@ -131,6 +131,7 @@ function ConnectionOverlay({ kinds }: { kinds: ConnectionKind[] }) {
   const { dispatchToast } = useToastController();
   const { user } = useSession();
   const [editing, setEditing] = useState<string>();
+  const [testFailure, setTestFailure] = useState<{ id: string; error: unknown }>();
   const client = useQueryClient();
   const key = detailKey(id ?? "");
   const cached = client.getQueryData<Connection>(key);
@@ -144,13 +145,14 @@ function ConnectionOverlay({ kinds }: { kinds: ConnectionKind[] }) {
   );
   const close = () => setParams({}, { replace: true });
 
-  function saved(connection: Connection, authorize: boolean) {
+  function saved(connection: Connection, authorize: boolean, testError?: unknown) {
     client.setQueryData(detailKey(connection.id), connection);
+    setTestFailure(testError ? { id: connection.id, error: testError } : undefined);
     dispatchToast(
       <Toast>
-        <ToastTitle>Connection saved</ToastTitle>
+        <ToastTitle>{testError ? "Connection saved but sign-in failed" : "Connection saved"}</ToastTitle>
       </Toast>,
-      { intent: "success" },
+      { intent: testError ? "warning" : "success" },
     );
     setEditing(undefined);
     if (!id) setParams({ id: connection.id }, { replace: true });
@@ -191,6 +193,8 @@ function ConnectionOverlay({ kinds }: { kinds: ConnectionKind[] }) {
       key={id}
       connection={connection}
       flow={flow}
+      initialTestError={testFailure?.id === id ? testFailure?.error : undefined}
+      clearInitialTestError={() => setTestFailure(undefined)}
       onClose={close}
       onEdit={() => {
         flow.stop();

@@ -70,10 +70,17 @@ not explicit sends. A second Authentik user should see a separate history.
 
 ### Connect the accounts
 
-1. For **no app registration**, choose **Fitness → Add Strava → User-supplied
-   exports** and enter a stable athlete ID. Supply the original recordings and
-   metadata in Fitness. Scheduled runs process staged files; they do not sign
-   in to the Strava website or download files from your browser.
+1. To automate original downloads without registering an API app, enable
+   [Strava website sign-in](deployment.md#strava-sign-in-and-endurain). In
+   **Fitness → Connect with Strava**, choose **Strava website (email and password)**,
+   enter your credentials and select **Save and connect**. The connection is
+   bound to the signed-in athlete. The worker reuses the encrypted session and
+   signs in again when needed, even when your browser is closed. If Strava
+   requires a one-time code or interactive challenge, the connection reports
+   **Authorization required** instead of bypassing it.
+
+   To work from manual files instead, choose **User-supplied exports**, enter
+   a stable athlete ID and stage original recordings and metadata in Fitness.
    For optional API discovery, after [one-time server setup](deployment.md#strava-sign-in-and-endurain),
    select **Fitness → Connect with Strava** instead. Confirm the connection name,
    sign in on Strava in the same tab and allow activity access, including
@@ -140,7 +147,8 @@ Records without a start time are not counted as new workouts.
 
 ### Stage, preview and schedule
 
-1. In **Fitness** → **Upload original**, stage one FIT, TCX or GPX at a time,
+1. With website sign-in, the worker downloads available originals during live
+   sync. Otherwise, in **Fitness** → **Upload original**, stage one FIT, TCX or GPX at a time,
    optionally gzip-compressed. Enter the matching Strava ID, exact title, type
    and start time in the displayed time zone. Include trainer status, description
    and metrics when available. Both compressed and expanded files must fit
@@ -149,6 +157,8 @@ Records without a start time are not counted as new workouts.
    pass through after decompression. No ZIP import or reconstruction from streams.
 2. Choose **Preview sync** (`fitness.previewSync`) on the Strava connection.
    Review each candidate. `ready` means staged, not accepted by Endurain.
+   `download_on_sync` means the worker will attempt to fetch the original
+   during a live run; the preview does not download it.
    `needs_file` means supply the recording. Example input for preview and
    sync (substitute your Endurain connection UUID):
 

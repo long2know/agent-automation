@@ -317,11 +317,12 @@ export const catalog: Manifest[] = [
       ),
     ],
     {
-      authentication: ["export", "oauth"],
+      authentication: ["export", "oauth", "web"],
       configurationSchema: input(
         z.discriminatedUnion("auth", [
           z.strictObject({ auth: z.literal("export"), accountId: name }),
           z.strictObject({ auth: z.literal("oauth"), accountId: stravaId.optional() }),
+          z.strictObject({ auth: z.literal("web"), accountId: stravaId.optional() }),
         ]),
       ),
       capabilities: ["exported originals", "metadata", "incremental synchronization", "training summaries"],

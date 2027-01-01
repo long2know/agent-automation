@@ -90,6 +90,7 @@ jobs:
           }
           start_stack
           docker compose exec -T agent-automation dotnet AgentAutomation.Service.dll --copilot-runtime-probe
+          docker compose exec -T agent-automation dotnet AgentAutomation.Service.dll --strava-browser-probe
           run_id=$(curl -fsS --max-time 10 "$app/api/tools/run" \
             -H 'X-Authentik-Uid: synthetic-smoke' -H 'Host: portal.example.test' -H 'Origin: https://portal.example.test' \
             -H 'X-Agent-Automation: 1' --json '{"name":"example.echo","input":{"text":"Hello"}}' |

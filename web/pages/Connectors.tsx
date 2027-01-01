@@ -306,9 +306,9 @@ function Runner({
   const ui = useUiStyles();
   const styles = useStyles();
   const navigate = useNavigate();
-  const { stravaEnabled } = useSession();
+  const { stravaEnabled, stravaWebEnabled } = useSession();
   const [proposal, setProposal] = useState<Call>();
-  const accounts = connections.filter((c) => available(c, stravaEnabled));
+  const accounts = connections.filter((c) => available(c, stravaEnabled, stravaWebEnabled));
   const choices = accounts.filter(
     (c) => c.kind === tool.connectionKind && (!tool.connectionId || tool.connectionId === c.id),
   );
@@ -327,7 +327,8 @@ function Runner({
   } = form;
   const selected = form.watch("connectionId");
   const connection = choices.find((c) => c.id === selected);
-  const agentAllowed = tool.agentAllowed !== false && connection?.config.auth !== "oauth";
+  const agentAllowed =
+    tool.agentAllowed !== false && !["oauth", "web"].includes(connection?.config.auth ?? "");
   const run = useAction((call: Call) => api.runTool(call), ["executions", "dashboard"]);
   function queue(call: Call) {
     run.mutate(call, { onSuccess: (execution) => navigate(`/history/${execution.id}`) });

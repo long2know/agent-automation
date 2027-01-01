@@ -70,6 +70,7 @@ internal sealed partial class Fitness
     {
         CheckSource(source);
         ct.ThrowIfCancellationRequested();
+        if (source.Config.Str("auth") == "web") return await WebDetailAsync(source, id, ct);
         if (source.Config.Str("auth") == "oauth") return await StravaDetailAsync(source, id, ct);
         var row = await app.Db.OneAsync($"{ExportedActivities(app.Db)} AND strava_id=$3",
             [source.OwnerId, source.Id, id], ct) ?? throw NotFound();
@@ -91,6 +92,8 @@ internal sealed partial class Fitness
     private async Task<List<JsonObject>> DiscoverAsync(Connection source, JsonObject options, Bounds bounds,
         CancellationToken ct, int? count = null, int offset = 0)
     {
+        if (source.Config.Str("auth") == "web")
+            return await WebDiscoverAsync(source, options, bounds, ct, count, offset);
         var accept = ActivityFilter(options, bounds);
         var selected = new List<JsonObject>();
         var seen = new HashSet<string>();
@@ -127,7 +130,7 @@ internal sealed partial class Fitness
         var page = input.Int("page", 1);
         var limit = input.Int("limit", 20);
         var bounds = DateRange(input);
-        return J.Array(HasSportFilter(input)
+        return J.Array(HasSportFilter(input) || source.Config.Str("auth") == "web"
             ? await DiscoverAsync(source, input, bounds, ct, limit, (page - 1) * limit)
             : await SourcePageAsync(source, page, limit, bounds, ct));
     }

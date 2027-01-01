@@ -9,6 +9,7 @@
     <PackageReference Include="JsonSchema.Net" Version="9.7.3" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Microsoft.Copilot.SDK" Version="2.0.16" />
+    <PackageReference Include="Microsoft.Playwright" Version="1.66.1" />
     <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
     <InternalsVisibleTo Include="AgentAutomation.Tests" />
     <Content Include="../migrations/**/*.sql" Link="migrations/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

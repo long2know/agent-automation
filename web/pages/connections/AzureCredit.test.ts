@@ -32,6 +32,7 @@ function picker(canViewAzureCredit: boolean, system = false) {
     azureDefault,
     copilotEnabled: false,
     stravaEnabled: false,
+    stravaWebEnabled: false,
     canViewAzureCredit,
   };
   const client = new QueryClient();

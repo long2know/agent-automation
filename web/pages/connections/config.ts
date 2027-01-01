@@ -38,6 +38,7 @@ export const methods: Record<Auth, string> = {
   device: "GitHub device authorization",
   export: "User-supplied exports",
   oauth: "Sign in with Strava",
+  web: "Strava website (email and password)",
   bearer: "Bearer token",
   none: "No authentication",
 };
@@ -46,7 +47,7 @@ export const authentication: Record<ConnectionKind, Auth[]> = {
   azure: ["key", "entra"],
   copilot: ["device"],
   ollama: ["none"],
-  strava: ["export", "oauth"],
+  strava: ["export", "oauth", "web"],
   endurain: ["key", "bearer"],
   mcp: ["none", "bearer"],
   webhook: ["none", "bearer"],
@@ -79,6 +80,7 @@ export function initialValues(
   kind: ConnectionKind,
   connection?: Connection,
   stravaEnabled = false,
+  stravaWebEnabled = false,
 ): ConnectionInput {
   if (connection) {
     const input = editable(connection);
@@ -93,7 +95,8 @@ export function initialValues(
     config.apiVersion = "v1";
     config.deployments = [deployment()];
   }
-  if (kind === "strava" && stravaEnabled) config.auth = "oauth";
+  if (kind === "strava" && stravaWebEnabled) config.auth = "web";
+  else if (kind === "strava" && stravaEnabled) config.auth = "oauth";
   if (kind === "endurain") config.endpoint = "https://fitness.long2know.com";
   if (kind === "mcp") config.enabledTools = [];
   const name = kind === "strava" || kind === "endurain" ? services[kind] : "";
@@ -101,6 +104,11 @@ export function initialValues(
 }
 
 export function secretFields(kind: ConnectionKind, auth?: Auth) {
+  if (kind === "strava" && auth === "web")
+    return [
+      { key: "email", label: "Strava email" },
+      { key: "password", label: "Strava password" },
+    ];
   if (auth === "entra") {
     return [
       { key: "tenantId", label: "Tenant ID" },
@@ -189,7 +197,11 @@ export function editorSchema(previous?: Connection) {
         if (!value?.trim()) invalid(path, `${label} is required.`);
         else if ((key === "tenantId" || key === "clientId") && !z.guid().safeParse(value).success) {
           invalid(path, "Enter a GUID.");
-        } else if (key !== "clientSecret" && !/^[!-~]+$/.test(value)) {
+        } else if (key === "email" && !z.email().max(254).safeParse(value).success) {
+          invalid(path, "Enter your Strava email address.");
+        } else if (key === "password" && value.length > 1024) {
+          invalid(path, "Use at most 1,024 characters.");
+        } else if (!["email", "password", "clientSecret"].includes(key) && !/^[!-~]+$/.test(value)) {
           invalid(path, "Use only the credential, without spaces or a header prefix.");
         } else credentials[key] = value;
       }

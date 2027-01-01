@@ -3,7 +3,7 @@ namespace AgentAutomation;
 internal sealed partial class Fitness
 {
     private sealed record Candidate(string StravaId, string Title, bool HasFile, JsonObject? Activity,
-        JsonObject? Previous = null, bool Restaged = false, string? CursorStart = null);
+        JsonObject? Previous = null, bool Restaged = false, string? CursorStart = null, bool CanDownload = false);
     private sealed record Batch(List<Candidate> Items, Dictionary<string, JsonObject> Receipts);
 
     private static string? StopReason(JsonObject previous, Accounts scope, JsonObject input, string executionId)
@@ -28,7 +28,7 @@ internal sealed partial class Fitness
             if (previous["activity_id"] != null) return "pending_metadata";
             if (previous["job_id"] != null) return "awaiting_import";
         }
-        return candidate.HasFile ? "ready" : "needs_file";
+        return candidate.HasFile ? "ready" : candidate.CanDownload ? "download_on_sync" : "needs_file";
     }
 
     private async Task<List<JsonObject>> SelectedAsync(Connection source, string id, CancellationToken ct)
@@ -72,6 +72,7 @@ internal sealed partial class Fitness
             """, [scope.OwnerId, source.Id, ids.Union(previous.Keys).ToArray()], ctx.Ct);
         var files = available.ToDictionary(row => row.Str("strava_id"), row => row.Str("version"));
 
+        var website = source.Config.Str("auth") == "web";
         var candidates = new List<Candidate>();
         var deferred = new List<Candidate>();
         // Backlogs run oldest first; overlap updates and previously reported blockers come last.
@@ -83,7 +84,7 @@ internal sealed partial class Fitness
             var hasFile = files.TryGetValue(id, out var version);
             var restaged = hasFile && record.Text("file_version") is string old && version != old;
             var item = new Candidate(id, activity.Str("title"), hasFile, activity, record, restaged,
-                input.Bool("incremental") ? activity.Str("start") : null);
+                input.Bool("incremental") ? activity.Str("start") : null, website);
             if (incremental && record != null)
             {
                 var reason = StopReason(record, scope, input, ctx.Id);
@@ -109,7 +110,8 @@ internal sealed partial class Fitness
             if (activity == null ? filtered : !inRange(activity)) continue;
             var hasFile = files.TryGetValue(id, out var version);
             pending.Add(new(id, record.Str("title"), hasFile, activity, record,
-                record.Str("status") == "upload_rejected" && hasFile && record.Text("file_version") != version));
+                record.Str("status") == "upload_rejected" && hasFile && record.Text("file_version") != version,
+                CanDownload: website));
         }
         if (selectedId != null && candidates.Count == 0 && pending.Count == 0) throw NotFound();
         return pending.Concat(candidates).Concat(deferred).Take(count).ToList();

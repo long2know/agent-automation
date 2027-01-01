@@ -208,6 +208,46 @@ test.describe("Strava sign-in", () => {
   });
 });
 
+test.describe("Strava website sign-in", () => {
+  test.use({ stravaWeb: true });
+
+  test("prompts for write-only credentials and keeps the saved connection if sign-in fails", async ({
+    portal,
+    page,
+  }) => {
+    await page.route(`${portal}/api/connections/*/test`, (route) =>
+      route.fulfill({
+        status: 403,
+        json: {
+          error: {
+            code: "authorization_required",
+            message: "Fixture: Strava requires verification",
+            requestId: "fixture-test",
+          },
+        },
+      }),
+    );
+    await page.goto(`${portal}/connections?new=strava`);
+    const drawer = page.getByRole("dialog");
+    const method = drawer.getByLabel("Authentication");
+    await expect(method).toHaveValue("web");
+    await method.selectOption("export");
+    await expect(drawer.getByLabel("Strava password")).toHaveCount(0);
+    await method.selectOption("web");
+    await drawer.getByLabel("Strava email").fill("athlete@example.test");
+    await drawer.getByLabel("Strava password").fill("synthetic password");
+    await drawer.getByRole("button", { name: "Save and connect" }).click();
+    await expect(drawer.getByText("Fixture: Strava requires verification")).toBeVisible();
+    const id = new URL(page.url()).searchParams.get("id");
+    expect(id).toBeTruthy();
+    const response = await page.request.get(`${portal}/api/connections/${id}`, { headers: identity });
+    expect(response.ok()).toBeTruthy();
+    const connection = await response.json();
+    expect(connection.config.auth).toBe("web");
+    expect(JSON.stringify(connection)).not.toMatch(/athlete@example\.test|synthetic password/);
+  });
+});
+
 test("exports remain available without Strava registration and Endurain defaults to API keys", async ({
   portal,
   page,
@@ -215,6 +255,7 @@ test("exports remain available without Strava registration and Endurain defaults
   await page.goto(`${portal}/connections?new=strava`);
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByLabel("Authentication")).toHaveValue("export");
+  await expect(drawer.getByRole("option", { name: "Strava website (email and password)" })).toBeDisabled();
   await expect(drawer.getByText(/without registering an app/)).toBeVisible();
   await drawer.getByText("Optional: enable Strava API discovery").click();
   await expect(drawer.getByText(/AGENT_AUTOMATION_STRAVA_CLIENT_ID/)).toBeVisible();

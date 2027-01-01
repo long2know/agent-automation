@@ -8,6 +8,7 @@ export interface Session {
   user: User;
   copilotEnabled: boolean;
   stravaEnabled: boolean;
+  stravaWebEnabled: boolean;
   logoutUrl?: string;
   canViewAzureCredit?: boolean;
   azureDefault?: import("./domain.js").ModelRef;

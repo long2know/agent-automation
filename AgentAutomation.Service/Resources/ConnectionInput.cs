@@ -26,6 +26,7 @@ internal sealed partial class Connections
             var allowed = kind switch
             {
                 "azure" => name is "apiKey" or "tenantId" or "clientId" or "clientSecret",
+                "strava" when config.Str("auth") == "web" => name is "email" or "password",
                 "mcp" or "endurain" or "webhook" => name == "token",
                 _ => false
             };
@@ -70,13 +71,23 @@ internal sealed partial class Connections
                 if (requiresSecret && missing) throw Invalid("Provide complete Azure credentials");
                 break;
             case "strava":
-                if (auth is not ("oauth" or "export")) throw Invalid("Choose OAuth or user-supplied exports");
+                if (auth is not ("oauth" or "export" or "web")) throw Invalid("Choose a Strava authentication method");
                 if (auth == "oauth")
                 {
                     if (!app.Config.AllowStravaApi || string.IsNullOrEmpty(app.Config.StravaClientId) ||
                         string.IsNullOrEmpty(app.Config.StravaClientSecret))
                         throw Invalid("Strava API access is not enabled; use exports");
                     if (prior.Text("accountId") is { } account) config["accountId"] = account;
+                    else config.Remove("accountId");
+                }
+                else if (auth == "web")
+                {
+                    if (!app.Config.AllowStravaWeb) throw Invalid("Strava website sign-in is not enabled");
+                    if (requiresSecret && (secrets.Text("email") is not { Length: > 0 and <= 254 } email ||
+                        !new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(email) ||
+                        email != email.Trim() || secrets.Text("password") is not { Length: > 0 and <= 1024 }))
+                        throw Invalid("Provide a Strava email and password");
+                    if (prior.Text("accountId") is { } athlete) config["accountId"] = athlete;
                     else config.Remove("accountId");
                 }
                 else if (config["accountId"] is null) throw Invalid("Provide a stable source account identifier");
@@ -132,6 +143,8 @@ internal sealed partial class Connections
             var credentials = await ServiceSecretAsync(tx, user.Id, id, input, config, previous, ct);
             var status = config.Str("auth") is "oauth" or "device" ? "authorization" : "unverified";
             if (previous is not null && previous.Str("status") != "disconnected" && status == "authorization")
+                status = previous.Str("status");
+            if (config.Str("auth") == "web" && previous is not null && credentials is not { Count: > 0 })
                 status = previous.Str("status");
 
             var kind = input.Str("kind");
