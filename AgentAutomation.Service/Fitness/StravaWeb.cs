@@ -42,6 +42,64 @@ internal sealed partial class Fitness
         await submit.ClickAsync().WaitAsync(ct);
     }
 
+    private static async Task WaitForWebEmailAsync(IPage page, ILocator email, ILocator next, CancellationToken ct)
+    {
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var received = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejection = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        static bool IsEmailRequest(IRequest request) =>
+            request.Method == "POST" && StravaPage(request.Url, "/login/request_otp");
+        void ObserveRequest(object? sender, IRequest request)
+        {
+            if (IsEmailRequest(request)) sent.TrySetResult();
+        }
+        void ObserveResponse(object? sender, IResponse response)
+        {
+            if (!IsEmailRequest(response.Request)) return;
+            received.TrySetResult(response.Status);
+            if (response.Status >= 400) rejection.TrySetResult(response.Status);
+        }
+        async Task AdvanceAsync()
+        {
+            await ClickLoginAsync(page, email, ct);
+            try { await next.WaitForAsync().WaitAsync(ct); }
+            catch (TimeoutException)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (received.Task.IsCompletedSuccessfully)
+                    throw WebReauthorize($"Strava answered the worker's email submission (HTTP {await received.Task}), but the sign-in page did not show a password or verification option");
+                if (sent.Task.IsCompletedSuccessfully)
+                    throw new AppError(504, "timeout", "The worker sent the email submission, but Strava did not respond in time");
+                throw WebReauthorize("Strava's sign-in page did not send the email request after the worker clicked Log In");
+            }
+        }
+
+        page.Request += ObserveRequest;
+        page.Response += ObserveResponse;
+        try
+        {
+            var advance = AdvanceAsync();
+            // A pending locator may fault after the caller cancels or a refusal closes the browser.
+            _ = advance.ContinueWith(failed => _ = failed.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            await Task.WhenAny(advance, rejection.Task).WaitAsync(ct);
+            if (!rejection.Task.IsCompletedSuccessfully)
+            {
+                await advance;
+                return;
+            }
+            var status = await rejection.Task;
+            if (status is 400 or 401 or 403)
+                throw WebReauthorize($"Strava refused the worker's email submission (HTTP {status}) before it could send a password");
+            CheckWebResponse(status);
+        }
+        finally
+        {
+            page.Response -= ObserveResponse;
+            page.Request -= ObserveRequest;
+        }
+    }
+
     private static void CheckWebResponse(int? status, bool activity = false)
     {
         if (status == 429) throw new AppError(429, "rate_limited", "Strava is limiting website requests", 60);
@@ -66,11 +124,9 @@ internal sealed partial class Fitness
                 if (!await passwordInput.IsVisibleAsync().WaitAsync(ct))
                 {
                     await emailInput.FillAsync(email).WaitAsync(ct);
-                    step = "submit the email form";
-                    await ClickLoginAsync(page, emailInput, ct);
                     var usePassword = page.GetByText(PasswordChoice).Filter(new() { Visible = true }).First;
-                    step = "find the password form or the Use password instead option";
-                    await passwordInput.Or(usePassword).Or(codeInput).First.WaitForAsync().WaitAsync(ct);
+                    step = "find the password form or the Use password instead option after submitting the email";
+                    await WaitForWebEmailAsync(page, emailInput, passwordInput.Or(usePassword).Or(codeInput).First, ct);
                     if (!IsWebLogin(page.Url)) throw WebLayout();
                     if (!await passwordInput.IsVisibleAsync().WaitAsync(ct))
                     {

@@ -183,19 +183,26 @@ public sealed partial class FitnessTests
         Assert.Equal(allowed, Fitness.WebResource(url, navigation: true));
 
     [Theory]
-    [InlineData(false, "find the password form")]
-    [InlineData(true, "requires a one-time code")]
-    public async Task BrowserDistinguishesAMissingPasswordChoiceFromRequiredVerification(bool codeRequired, string message)
+    [InlineData("missing", "did not send the email request")]
+    [InlineData("accepted", "HTTP 200")]
+    [InlineData("code", "requires a one-time code")]
+    [InlineData("denied", "HTTP 403")]
+    public async Task BrowserDistinguishesEmailRefusalFromAMissingPasswordChoiceOrVerification(string outcome, string message)
     {
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.LaunchAsync();
         await using var context = await browser.NewContextAsync();
         context.SetDefaultTimeout(3000);
-        var next = codeRequired ? """<input autocomplete="one-time-code" aria-label="One-time code">"""
+        var next = outcome == "code" ? """<input autocomplete="one-time-code" aria-label="One-time code">"""
             : "<p>No recognized sign-in controls</p>";
         await context.RouteAsync("https://www.strava.com/**", route =>
         {
             var path = new Uri(route.Request.Url).AbsolutePath;
+            if (path == "/login/request_otp")
+                return route.FulfillAsync(new()
+                {
+                    Status = outcome == "denied" ? 403 : 200, ContentType = "application/json", Body = "{}"
+                });
             return route.FulfillAsync(new()
             {
                 ContentType = "text/html",
@@ -207,6 +214,10 @@ public sealed partial class FitnessTests
                     <script>
                       document.querySelector('form').onsubmit = e => {
                         e.preventDefault();
+                        if (['denied', 'accepted'].includes({{JsonSerializer.Serialize(outcome)}})) {
+                          fetch('/login/request_otp', {method: 'POST'});
+                          return;
+                        }
                         e.target.innerHTML = {{JsonSerializer.Serialize(next)}};
                       };
                     </script>
